@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { daysUntil, formatCnDate, monthOf, todayStr } from './utils/date.js';
 import { hashForSection, sectionFromHash } from './utils/route.js';
 import { sumBy } from './utils/format.js';
+import { visibleSignedProjects } from './utils/projects.js';
 import { RENEW_WINDOW_DAYS } from './data/constants.js';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
@@ -136,6 +137,7 @@ export default function App() {
 
   const activeProjects = useMemo(() => projects.filter((project) => project.status === 'active'), [projects]);
   const signedProjects = useMemo(() => projects.filter((project) => project.status === 'won'), [projects]);
+  const signedListProjects = useMemo(() => visibleSignedProjects(projects), [projects]);
   const watchingProjects = useMemo(() => projects.filter((project) => project.status === 'watching'), [projects]);
   const lostProjects = useMemo(() => projects.filter((project) => project.status === 'lost'), [projects]);
 
@@ -471,7 +473,7 @@ export default function App() {
     case 'signed':
       content = (
         <SignedProjects
-          projects={signedProjects}
+          projects={signedListProjects}
           onView={openProject}
           onCustomer={openCustomer}
           onRenew={(project) => setModal({ kind: 'renew', source: project })}
