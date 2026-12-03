@@ -136,8 +136,8 @@ export default function App() {
   const worklogs = worklogsDb.data;
 
   const activeProjects = useMemo(() => projects.filter((project) => project.status === 'active'), [projects]);
-  const signedProjects = useMemo(() => projects.filter((project) => project.status === 'won'), [projects]);
-  const signedListProjects = useMemo(() => visibleSignedProjects(projects), [projects]);
+  // 已签口径统一走 visibleSignedProjects：最新续约已 Lost 的源合同在列表、总览里都不再出现
+  const signedProjects = useMemo(() => visibleSignedProjects(projects), [projects]);
   const watchingProjects = useMemo(() => projects.filter((project) => project.status === 'watching'), [projects]);
   const lostProjects = useMemo(() => projects.filter((project) => project.status === 'lost'), [projects]);
 
@@ -473,7 +473,7 @@ export default function App() {
     case 'signed':
       content = (
         <SignedProjects
-          projects={signedListProjects}
+          projects={signedProjects}
           onView={openProject}
           onCustomer={openCustomer}
           onRenew={(project) => setModal({ kind: 'renew', source: project })}
