@@ -6,7 +6,7 @@ import { daysUntil, formatCnDate, monthOf, todayStr } from './utils/date.js';
 import { hashForSection, sectionFromHash } from './utils/route.js';
 import { sumBy } from './utils/format.js';
 import { visibleSignedProjects } from './utils/projects.js';
-import { RENEW_WINDOW_DAYS, FOLLOWUP_IDLE_DAYS } from './data/constants.js';
+import { RENEW_WINDOW_DAYS } from './data/constants.js';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Home from './components/Home.jsx';
@@ -143,10 +143,6 @@ export default function App() {
 
   const stats = useMemo(() => {
     const today = todayStr();
-    // 跟进口径只认上次跟进时间：超过节奏天数算逾期，正好满节奏天数算今日需跟进
-    const idleDays = (p) => (p.lastFollowUp ? -daysUntil(p.lastFollowUp) : null);
-    const overdueFollow = activeProjects.filter((p) => idleDays(p) != null && idleDays(p) > FOLLOWUP_IDLE_DAYS).length;
-    const dueTodayFollow = activeProjects.filter((p) => idleDays(p) === FOLLOWUP_IDLE_DAYS).length;
     const overdueContracts = signedProjects.filter((project) => daysUntil(project.expiryDate) < 0).length;
     const expiring = signedProjects.filter((project) => {
       const days = daysUntil(project.expiryDate);
@@ -159,9 +155,6 @@ export default function App() {
     const newDeals = deals.filter((deal) => deal.type !== 'renewal');
     const monthKey = today.slice(0, 7);
     return {
-      overdueFollow,
-      dueTodayFollow,
-      followDue: overdueFollow + dueTodayFollow,
       overdueContracts,
       expiring,
       exp30,
@@ -170,9 +163,9 @@ export default function App() {
       monthNew: sumBy(newDeals.filter((deal) => monthOf(deal.date) === monthKey), 'amount'),
       newCount: newDeals.length,
     };
-  }, [activeProjects, signedProjects, deals, worklogs]);
+  }, [signedProjects, deals, worklogs]);
 
-  const navBadges = { projects: stats.followDue, signed: stats.expiring };
+  const navBadges = { projects: 0, signed: stats.expiring };
 
   const reloadCore = async () => {
     await Promise.all([projectsDb.reload(), customersDb.reload()]);

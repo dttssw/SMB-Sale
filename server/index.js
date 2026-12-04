@@ -832,7 +832,6 @@ app.post('/api/projects/:id/win', (req, res, next) => {
           skuQty = ?,
           skuPrice = ?,
           skuDiscount = ?,
-          nextFollowUp = NULL,
           lostAt = NULL,
           watchedAt = NULL,
           closedAt = NULL
@@ -921,13 +920,13 @@ function changeProjectStatus(id, target) {
   const today = localToday();
   if (target === LOST) {
     db.prepare(`
-      UPDATE projects SET status = 'lost', lostAt = ?, watchedAt = NULL, closedAt = ?, nextFollowUp = NULL
+      UPDATE projects SET status = 'lost', lostAt = ?, watchedAt = NULL, closedAt = ?
       WHERE id = ?
     `).run(today, today, id);
   } else if (target === WATCHING) {
     if (existing.status !== ACTIVE) throw httpError(409, '只有进行中的项目才能转为长期观察');
     db.prepare(`
-      UPDATE projects SET status = 'watching', watchedAt = ?, lostAt = NULL, closedAt = NULL, nextFollowUp = NULL
+      UPDATE projects SET status = 'watching', watchedAt = ?, lostAt = NULL, closedAt = NULL
       WHERE id = ?
     `).run(today, id);
   } else {

@@ -13,8 +13,6 @@ function greeting() {
 
 // 今日聚焦：根据数据给出一句既是鼓励又体谅疲惫的动态文案
 function focusLine(stats) {
-  if (stats.followDue > 0)
-    return `今天有 ${stats.followDue} 个项目需要你跟进，先从最紧的开始，一件一件来。`;
   if (stats.expiring > 0)
     return `有 ${stats.expiring} 个已签项目临近到期，续约项目可以提前排起来。`;
   if (stats.todayWork > 0)
@@ -23,7 +21,7 @@ function focusLine(stats) {
 }
 
 /**
- * 总览：问候 → KPI 四列 → 临期已签项目提醒。
+ * 总览：问候 → KPI 三列 → 临期已签项目提醒。
  */
 export default function Home({ stats, projects, today, onView, onRenew }) {
   return (
@@ -37,14 +35,6 @@ export default function Home({ stats, projects, today, onView, onRenew }) {
       </div>
 
       <div className="kpi-grid">
-        <KpiCard
-          label="今日需跟进"
-          value={stats.followDue}
-          unit="个"
-          icon="target"
-          tone={stats.followDue > 0 ? 'danger' : 'ok'}
-          sub={`逾期 ${stats.overdueFollow} · 今日 ${stats.dueTodayFollow}`}
-        />
         <KpiCard
           label="临期已签"
           value={stats.expiring}

@@ -3,7 +3,7 @@ import Pagination from './Pagination.jsx';
 import Icon from './icons.jsx';
 import useFitPaging from '../hooks/useFitPaging.js';
 import { useViewport } from '../hooks/useViewportFit.js';
-import { RENEW_WINDOW_DAYS, FOLLOWUP_IDLE_DAYS } from '../data/constants.js';
+import { RENEW_WINDOW_DAYS } from '../data/constants.js';
 import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
 
@@ -37,7 +37,6 @@ function ProjectTable({ items, isRenew, wide, onView, onCustomer, onAdd, onWatch
         </thead>
         <tbody>
           {items.map((project) => {
-            const idleDays = project.lastFollowUp ? -daysUntil(project.lastFollowUp) : null;
             const expiryDays = isRenew && project.expiryDate ? daysUntil(project.expiryDate) : null;
             return (
               <tr key={project.id} className="row-clickable" onClick={(e) => handleRowClick(e, project)}>
@@ -76,13 +75,7 @@ function ProjectTable({ items, isRenew, wide, onView, onCustomer, onAdd, onWatch
                 </td>
                 {wide && <td>{project.partnerName || '—'}</td>}
                 <td className="num strong">{formatMoney(project.expectedAmount)}</td>
-                <td className="num">
-                  {formatDate(project.lastFollowUp)}
-                  {idleDays != null && idleDays > FOLLOWUP_IDLE_DAYS && (
-                    <div className="cell-sub danger-text">已 {idleDays} 天未跟进</div>
-                  )}
-                  {idleDays === FOLLOWUP_IDLE_DAYS && <div className="cell-sub warn-text">今天该跟进</div>}
-                </td>
+                <td className="num">{formatDate(project.lastFollowUp)}</td>
                 <td className="ops">
                   {!isRenew && onWatch && (
                     <button
@@ -171,10 +164,6 @@ export default function ProjectList({
     fallbackRows: FALLBACK_ROWS,
   });
   const paged = slicePage(sorted);
-  // 逾期未跟进 = 距上次跟进超过节奏天数；今日需跟进 = 正好满节奏天数（与原下次跟进口径一致）
-  const idle = (p) => (p.lastFollowUp ? -daysUntil(p.lastFollowUp) : null);
-  const overdue = items.filter((p) => idle(p) != null && idle(p) > FOLLOWUP_IDLE_DAYS).length;
-  const dueToday = items.filter((p) => idle(p) === FOLLOWUP_IDLE_DAYS).length;
 
   return (
     <section ref={panelRef} className={`follow-panel follow-${variant === 'renew' ? 'renew' : 'new'}${dense ? ' is-dense' : ''}`}>
@@ -203,10 +192,6 @@ export default function ProjectList({
           <span className="follow-desc" title={config.desc}>
             {config.desc}
           </span>
-          <div className="stat-pills">
-            <span className="pill pill-danger">逾期未跟进 {overdue}</span>
-            <span className="pill pill-info">今日需跟进 {dueToday}</span>
-          </div>
         </div>
       </header>
       <ProjectTable

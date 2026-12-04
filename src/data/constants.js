@@ -38,7 +38,3 @@ export const PROJECT_STATUS = {
 
 // 续约提醒窗口（天）：只用于提醒与自动创建续约项目，不删除项目。
 export const RENEW_WINDOW_DAYS = 60;
-
-// 跟进节奏（天）：距上次跟进超过这个天数算「逾期未跟进」，等于这个天数算「今日需跟进」。
-// 项目跟进列表按上次跟进时间正序（最久的排最前）。
-export const FOLLOWUP_IDLE_DAYS = 3;
