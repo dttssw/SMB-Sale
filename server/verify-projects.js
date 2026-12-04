@@ -101,7 +101,6 @@ const project1 = await post('/projects', {
   expectedAmount: 120000,
   skus: ['旗舰版'],
   lastFollowUp: '2026-01-01',
-  nextFollowUp: '2026-12-01',
 });
 assert.equal(project1.status, 201, JSON.stringify(project1.body));
 const project2 = await post('/projects', {
@@ -113,7 +112,6 @@ const project2 = await post('/projects', {
   expectedAmount: 80000,
   skus: ['专业版'],
   lastFollowUp: '2026-02-01',
-  nextFollowUp: '2026-12-02',
 });
 assert.equal(project2.status, 201);
 

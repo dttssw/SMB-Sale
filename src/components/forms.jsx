@@ -216,7 +216,6 @@ export function ProjectForm({
     expectedAmount: initial?.expectedAmount ?? 0,
     skus: initialSkus.length ? initialSkus : [newSkuEntry(SKUS[0])],
     lastFollowUp: initial?.lastFollowUp || todayStr(),
-    nextFollowUp: initial?.nextFollowUp || '',
     contractAmount: initial?.contractAmount ?? initial?.expectedAmount ?? 0,
     startDate: initial?.startDate || todayStr(),
     expiryDate: initial?.expiryDate || oneYearFrom(todayStr()),
@@ -275,7 +274,6 @@ export function ProjectForm({
         startDate: isSigned && !serviceOnly ? form.startDate : null,
         expiryDate: isSigned ? (serviceOnly ? null : form.expiryDate) : form.expiryDate || null,
         category: isSigned ? form.category || null : form.category,
-        nextFollowUp: isSigned ? '' : form.nextFollowUp,
       });
     } catch (err) {
       setError(err.message);
@@ -394,14 +392,9 @@ export function ProjectForm({
       )}
 
       {!isSigned && (
-        <>
-          <Field label="上次跟进日期">
-            <DatePicker value={form.lastFollowUp} onChange={(v) => setForm((f) => ({ ...f, lastFollowUp: v }))} />
-          </Field>
-          <Field label="下次跟进日期">
-            <DatePicker value={form.nextFollowUp} onChange={(v) => setForm((f) => ({ ...f, nextFollowUp: v }))} />
-          </Field>
-        </>
+        <Field label="上次跟进日期">
+          <DatePicker value={form.lastFollowUp} onChange={(v) => setForm((f) => ({ ...f, lastFollowUp: v }))} />
+        </Field>
       )}
 
       {error && <div className="form-error">{error}</div>}

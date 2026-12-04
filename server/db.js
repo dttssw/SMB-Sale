@@ -244,7 +244,6 @@ function insertMigratedProject({
   contractAmount,
   skus,
   lastFollowUp,
-  nextFollowUp,
   startDate,
   expiryDate,
   sourceProjectId,
@@ -258,9 +257,9 @@ function insertMigratedProject({
   db.prepare(`
     INSERT INTO projects (
       id, name, customerId, partnerId, category, status, contact,
-      expectedAmount, contractAmount, skus, lastFollowUp, nextFollowUp,
+      expectedAmount, contractAmount, skus, lastFollowUp,
       startDate, expiryDate, sourceProjectId, lostAt, watchedAt, createdAt, closedAt
-    ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     projectId,
     name,
@@ -272,7 +271,6 @@ function insertMigratedProject({
     contractAmount == null || contractAmount === '' ? null : Number(contractAmount),
     JSON.stringify(skus || []),
     lastFollowUp || null,
-    nextFollowUp || null,
     startDate || null,
     expiryDate || null,
     sourceProjectId || null,
@@ -363,7 +361,6 @@ function migrateLegacyTables() {
       contractAmount: null,
       skus,
       lastFollowUp: p.lastFollowUp,
-      nextFollowUp: p.nextFollowUp,
       expiryDate: p.expiryDate,
       sourceProjectId: source?.projectId,
       lostAt: p.lostAt,
@@ -446,6 +443,12 @@ if (!migrated) {
 
 const filledDeals = backfillDealProjects();
 if (filledDeals) console.log(`✅ 已把 ${filledDeals} 条历史成交回填到对应已签项目`);
+
+// 下次跟进字段已下线（2026-12-04），项目只保留上次跟进时间；存量 nextFollowUp 一并清成 NULL。幂等。
+const clearedNextFollowUp = db
+  .prepare(`UPDATE projects SET nextFollowUp = NULL WHERE nextFollowUp IS NOT NULL`)
+  .run().changes;
+if (clearedNextFollowUp) console.log(`✅ 已清理 ${clearedNextFollowUp} 条下线的下次跟进时间`);
 
 /**
  * PS 人天服务是一次性交付的项目，不该带订阅期限。

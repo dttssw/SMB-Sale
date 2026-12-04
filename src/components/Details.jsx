@@ -194,10 +194,7 @@ export function ProjectDetail({
                 <Fact label="订阅期限" value="无 · PS 人天服务一次性交付" />
               )}
               {project.status !== 'won' && (
-                <>
-                  <Fact label="上次跟进" value={formatDate(project.lastFollowUp)} />
-                  <Fact label="下次跟进" value={project.status === 'watching' ? '—（长期观察）' : formatDate(project.nextFollowUp)} />
-                </>
+                <Fact label="上次跟进" value={formatDate(project.lastFollowUp)} />
               )}
               {project.sourceProjectName && (
                 <Fact label="来源已签项目" value={project.sourceProjectName} />

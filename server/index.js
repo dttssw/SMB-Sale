@@ -172,12 +172,6 @@ function localToday() {
 function localDateOfDb(createdAt) {
   return new Date(String(createdAt).replace(' ', 'T') + 'Z');
 }
-function addDays(dateStr, days) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const t = new Date(y, m - 1, d);
-  t.setDate(t.getDate() + days);
-  return dateKey(t);
-}
 function daysUntil(dateStr) {
   if (!dateStr) return null;
   const [y, m, d] = String(dateStr).split('-').map(Number);
@@ -191,7 +185,7 @@ const PROJECT_SELECT = `
   SELECT
     p.id, p.name, p.customerId, p.partnerId, p.category, p.status, p.contact,
     p.expectedAmount, p.contractAmount, p.skus, p.skuQty, p.skuPrice, p.skuDiscount,
-    p.lastFollowUp, p.nextFollowUp, p.startDate, p.expiryDate,
+    p.lastFollowUp, p.startDate, p.expiryDate,
     p.sourceProjectId, p.lostAt, p.watchedAt, p.createdAt, p.closedAt,
     c.name AS customerName,
     c.contact AS customerContact,
@@ -287,7 +281,6 @@ function validateProjectPayload(input, existing = null) {
         skuPrice,
         skuDiscount,
         lastFollowUp: trim(input.lastFollowUp ?? existing?.lastFollowUp) || null,
-        nextFollowUp: trim(input.nextFollowUp ?? existing?.nextFollowUp) || null,
       };
     }
   }
@@ -308,8 +301,6 @@ function validateProjectPayload(input, existing = null) {
     skuPrice,
     skuDiscount,
     lastFollowUp: trim(input.lastFollowUp ?? existing?.lastFollowUp) || null,
-    nextFollowUp:
-      status === WATCHING ? null : trim(input.nextFollowUp ?? existing?.nextFollowUp) || null,
   };
 }
 
@@ -321,12 +312,12 @@ function insertProject(input, forced = {}) {
     INSERT INTO projects (
       id, name, customerId, partnerId, category, status, contact,
       expectedAmount, contractAmount, skus, skuQty, skuPrice, skuDiscount,
-      lastFollowUp, nextFollowUp,
+      lastFollowUp,
       startDate, expiryDate, sourceProjectId, lostAt, watchedAt, closedAt, createdAt
     ) VALUES (
       @id, @name, @customerId, @partnerId, @category, @status, @contact,
       @expectedAmount, @contractAmount, @skus, @skuQty, @skuPrice, @skuDiscount,
-      @lastFollowUp, @nextFollowUp,
+      @lastFollowUp,
       @startDate, @expiryDate, @sourceProjectId, NULL, NULL, NULL, @createdAt
     )
   `).run({
@@ -360,24 +351,16 @@ function customerProjectCounts(customerId) {
 }
 
 function updateFollowUpsForProject(projectId) {
-  const project = db.prepare(`SELECT id, status FROM projects WHERE id = ?`).get(projectId);
-  if (!project) return;
   const last = db
     .prepare(`SELECT createdAt FROM notes WHERE projectId = ? ORDER BY createdAt DESC LIMIT 1`)
     .get(projectId);
   if (!last) {
-    db.prepare(`UPDATE projects SET lastFollowUp = NULL, nextFollowUp = NULL WHERE id = ?`).run(projectId);
+    db.prepare(`UPDATE projects SET lastFollowUp = NULL WHERE id = ?`).run(projectId);
     return;
   }
   const local = localDateOfDb(last.createdAt);
   if (Number.isNaN(local.getTime())) return;
-  const lastFollowUp = dateKey(local);
-  const nextFollowUp = project.status === WATCHING ? null : addDays(lastFollowUp, 3);
-  db.prepare(`UPDATE projects SET lastFollowUp = ?, nextFollowUp = ? WHERE id = ?`).run(
-    lastFollowUp,
-    nextFollowUp,
-    projectId
-  );
+  db.prepare(`UPDATE projects SET lastFollowUp = ? WHERE id = ?`).run(dateKey(local), projectId);
 }
 
 function syncRenewals() {
@@ -426,7 +409,6 @@ function syncRenewals() {
           skuPrice: parseSkuPrice(project.skuPrice, skus),
           skuDiscount: parseSkuDiscount(project.skuDiscount, skus),
           lastFollowUp: '',
-          nextFollowUp: '',
         },
         { sourceProjectId: project.id, expiryDate: project.expiryDate }
       );
@@ -772,7 +754,6 @@ app.put('/api/projects/:id', (req, res, next) => {
         skuPrice = @skuPrice,
         skuDiscount = @skuDiscount,
         lastFollowUp = @lastFollowUp,
-        nextFollowUp = @nextFollowUp,
         startDate = @startDate,
         expiryDate = @expiryDate
       WHERE id = @id
@@ -923,7 +904,6 @@ app.post('/api/projects/:id/renew', (req, res, next) => {
         skuDiscount:
           body.skuDiscount !== undefined ? body.skuDiscount : parseSkuDiscount(source.skuDiscount, skus),
         lastFollowUp: body.lastFollowUp || '',
-        nextFollowUp: body.nextFollowUp || '',
         expiryDate: body.expiryDate || source.expiryDate,
       },
       { sourceProjectId: source.id }

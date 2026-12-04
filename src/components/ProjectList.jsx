@@ -3,8 +3,8 @@ import Pagination from './Pagination.jsx';
 import Icon from './icons.jsx';
 import useFitPaging from '../hooks/useFitPaging.js';
 import { useViewport } from '../hooks/useViewportFit.js';
-import { RENEW_WINDOW_DAYS } from '../data/constants.js';
-import { daysUntil, formatDate, todayStr } from '../utils/date.js';
+import { RENEW_WINDOW_DAYS, FOLLOWUP_IDLE_DAYS } from '../data/constants.js';
+import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
 
 const FALLBACK_ROWS = 8;
@@ -12,7 +12,7 @@ const FALLBACK_ROWS = 8;
 function ProjectTable({ items, isRenew, wide, onView, onCustomer, onAdd, onWatch, scrollRef, maxHeight }) {
   // 列数只由 wide 决定：续约的「订阅到期」不再单独占一列，改为项目单元格里的副行，
   // 这样 New / Renew 两张表在并排时列宽节奏完全一致，也不会把「操作」挤出可视区。
-  const colCount = wide ? 6 : 4;
+  const colCount = wide ? 5 : 4;
   const handleRowClick = (e, row) => {
     if (e.target.closest('button, a, input, select, textarea, label')) return;
     if (window.getSelection()?.toString()) return;
@@ -31,14 +31,13 @@ function ProjectTable({ items, isRenew, wide, onView, onCustomer, onAdd, onWatch
             <th>项目 / 最终客户</th>
             {wide && <th>合作伙伴</th>}
             <th className="num">预估金额</th>
-            {wide && <th className="num col-opt">上次跟进</th>}
-            <th className="num">下次跟进</th>
+            <th className="num">上次跟进</th>
             <th className="ops">操作</th>
           </tr>
         </thead>
         <tbody>
           {items.map((project) => {
-            const next = project.nextFollowUp ? daysUntil(project.nextFollowUp) : null;
+            const idleDays = project.lastFollowUp ? -daysUntil(project.lastFollowUp) : null;
             const expiryDays = isRenew && project.expiryDate ? daysUntil(project.expiryDate) : null;
             return (
               <tr key={project.id} className="row-clickable" onClick={(e) => handleRowClick(e, project)}>
@@ -77,11 +76,12 @@ function ProjectTable({ items, isRenew, wide, onView, onCustomer, onAdd, onWatch
                 </td>
                 {wide && <td>{project.partnerName || '—'}</td>}
                 <td className="num strong">{formatMoney(project.expectedAmount)}</td>
-                {wide && <td className="num col-opt">{formatDate(project.lastFollowUp)}</td>}
                 <td className="num">
-                  {formatDate(project.nextFollowUp)}
-                  {next != null && next < 0 && <div className="cell-sub danger-text">逾期 {-next} 天</div>}
-                  {next === 0 && <div className="cell-sub warn-text">今天跟进</div>}
+                  {formatDate(project.lastFollowUp)}
+                  {idleDays != null && idleDays > FOLLOWUP_IDLE_DAYS && (
+                    <div className="cell-sub danger-text">已 {idleDays} 天未跟进</div>
+                  )}
+                  {idleDays === FOLLOWUP_IDLE_DAYS && <div className="cell-sub warn-text">今天该跟进</div>}
                 </td>
                 <td className="ops">
                   {!isRenew && onWatch && (
@@ -146,11 +146,10 @@ export default function ProjectList({
   wide = false,
 }) {
   const viewport = useViewport();
-  const today = todayStr();
   const config = VARIANTS[variant] || VARIANTS.new;
   const items = projects.filter((p) => (variant === 'renew' ? p.category === 'renew' : p.category !== 'renew'));
   const sorted = [...items].sort((a, b) =>
-    (a.nextFollowUp || '9999-12-31').localeCompare(b.nextFollowUp || '9999-12-31')
+    (a.lastFollowUp || '9999-12-31').localeCompare(b.lastFollowUp || '9999-12-31')
   );
   const {
     panelRef,
@@ -172,8 +171,10 @@ export default function ProjectList({
     fallbackRows: FALLBACK_ROWS,
   });
   const paged = slicePage(sorted);
-  const overdue = items.filter((p) => p.nextFollowUp && daysUntil(p.nextFollowUp) < 0).length;
-  const dueToday = items.filter((p) => p.nextFollowUp === today).length;
+  // 逾期未跟进 = 距上次跟进超过节奏天数；今日需跟进 = 正好满节奏天数（与原下次跟进口径一致）
+  const idle = (p) => (p.lastFollowUp ? -daysUntil(p.lastFollowUp) : null);
+  const overdue = items.filter((p) => idle(p) != null && idle(p) > FOLLOWUP_IDLE_DAYS).length;
+  const dueToday = items.filter((p) => idle(p) === FOLLOWUP_IDLE_DAYS).length;
 
   return (
     <section ref={panelRef} className={`follow-panel follow-${variant === 'renew' ? 'renew' : 'new'}${dense ? ' is-dense' : ''}`}>
