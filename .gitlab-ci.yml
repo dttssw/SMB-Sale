@@ -62,13 +62,13 @@ deploy:
       | docker run --rm -i -v /opt:/opt alpine:3.20 tar -xf - -C "$DEPLOY_DIR"
     # --- 3. 重启前备份数据库（含 -wal / -shm）---
     # 逻辑在 scripts/backup-db.sh 里：多行 sh -c 会被 GitLab Runner 折叠成
-    # 一行（"collapsed multi-line command"），if/then 挤一起直接 syntax error，
-    # 所以单独成文件通过 volume 挂进辅助容器执行。
-    - docker run --rm
-      -v /opt:/opt
-      -v "$CI_PROJECT_DIR/scripts:/scripts:ro"
-      alpine:3.20
-      sh /scripts/backup-db.sh "$DEPLOY_DIR"
+    # 一行（"collapsed multi-line command"），if/then 挤一起直接 syntax error。
+    # 用 stdin 管道传脚本而不是 -v $CI_PROJECT_DIR/scripts：辅助容器由宿主机
+    # daemon 启动，bind mount 按宿主机路径解析，而 $CI_PROJECT_DIR 是 job 容器
+    # 里的 /builds/...，宿主机上不存在（与上面 tar 管道同一个坑）。
+    - cat scripts/backup-db.sh
+      | docker run --rm -i -v /opt:/opt alpine:3.20
+      sh -s - "$DEPLOY_DIR"
     # --- 4. 起服务 ---
     # compose 文件在宿主机上，job 容器自身看不到，必须借辅助容器执行
     - docker run --rm
