@@ -1,0 +1,42 @@
+# SMB 销售工作台 —— 云服务器部署（118.195.164.38）
+# 部署目录：/opt/smb-sale，CI 的 deploy 阶段在宿主机上执行 docker compose up -d。
+#
+# 数据库与上传文件走宿主机 bind mount，不进镜像：
+#   ./server/data    -> SQLite 库（含 -wal / -shm），表结构迁移在服务启动时自动执行
+#   ./server/uploads -> 材料库上传文件
+# 这样重建镜像/容器都不会丢数据，也方便直接用宿主机工具备份。
+
+services:
+  smb-sale:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: smb-sale:latest
+    container_name: smb-sale
+    restart: unless-stopped
+    ports:
+      - '3001:3001'
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Shanghai
+      - PORT=3001
+    volumes:
+      - ./server/data:/app/server/data
+      - ./server/uploads:/app/server/uploads
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: '3'

@@ -1,0 +1,22 @@
+# 依赖与构建产物一律不进镜像上下文，避免把本机 node_modules（8351 个文件 / 106MB）
+# 和本地 SQLite 库一起传给 docker build。
+node_modules
+dist
+.git
+.gitignore
+.vscode
+.idea
+*.log
+npm-debug.log*
+
+# 数据与上传目录：线上由 docker-compose 挂载宿主机目录，绝不能打进镜像，
+# 否则每次构建都会带一份本机/线上的数据库快照。
+server/data
+server/uploads
+
+.env
+.env.*
+
+.DS_Store
+._*
+.workbuddy

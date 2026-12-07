@@ -1,46 +1,110 @@
+# SMB 销售工作台 —— 云服务器（118.195.164.38）Docker 部署流水线
+#
+# 旧环境（172.16.43.132，shell executor + rsync + systemctl）已下线，本文件是唯一部署链路。
+# 迁移时的三处关键差异：
+#   1. runner 标签：旧 VM 是 smb-sale；云服务器上唯一的 runner（id=1）标签是 linux / docker。
+#      所以这里用 tags: [docker]。写成 smb-sale 会永远 pending。
+#   2. 部署方式：云服务器 runner 是 docker executor 且挂了 /var/run/docker.sock，
+#      job 里的 docker 命令实际操作宿主机 daemon，所以不需要 SSH 密钥。
+#      配合挂载宿主 /opt 的辅助容器，就能同步代码并执行 compose。
+#   3. 部署目标从裸机 /opt/smb-sale + systemd，改成 /opt/smb-sale + docker compose。
+#      数据仍在宿主机 bind mount（server/data、server/uploads），不进镜像。
+
 workflow:
   rules:
-    - if: $CI_COMMIT_BRANCH == "main"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 stages:
   - build
   - deploy
 
+variables:
+  DEPLOY_DIR: /opt/smb-sale
+  IMAGE_NAME: smb-sale:latest
+
 build:
   stage: build
   tags:
-    - smb-sale
+    - docker
   script:
-    - node -v && npm -v
-    - npm ci --no-audit --no-fund
-    - npm run build
+    # 先确认 docker.sock 真的挂进来了，不然后面全白跑
+    - docker version
+    - docker build --pull -t "$IMAGE_NAME" -f Dockerfile .
+    - docker image ls "$IMAGE_NAME"
   artifacts:
-    # 不要加 node_modules/：本项目 node_modules 有 8351 个文件 / 106 MB，打成制品 zip
-    # 约 36 MB，会让项目存储长期多占 30 MB 以上（GitLab 会保留最近一次成功流水线的制品，
-    # expire_in 对它无效）。依赖改由 deploy 阶段自己安装，见下方 deploy。
+    # 镜像本体走宿主机 daemon，制品只带部署需要的两个文件
     paths:
-      - dist/
-      - server/
-      - package.json
-      - package-lock.json
+      - Dockerfile
+      - docker-compose.yml
     expire_in: 30 min
 
 deploy:
   stage: deploy
   tags:
-    - smb-sale
+    - docker
+  needs:
+    - job: build
+      artifacts: true
   script:
-    # 依赖在这里装（与 build 阶段同样的 npm ci），替代原来的 node_modules 制品。
-    # 这一步排在 rsync / systemctl restart 之前，失败即终止流水线，线上服务不受影响。
-    # 想进一步精简虚拟机上的 node_modules，可改成 npm ci --omit=dev（运行时只需要
-    # dependencies：express / better-sqlite3 / multer / cors / react / react-dom / recharts）。
-    - npm ci --no-audit --no-fund
-    - mkdir -p /opt/smb-sale
-    - rsync -a --delete --exclude 'server/data' --exclude 'server/uploads' ./ /opt/smb-sale/
-    # 重启前备份数据库（含 -wal / -shm）。表结构迁移在服务启动时自动执行，
-    # 没有备份就无法回滚；只保留最近 10 份。
-    - mkdir -p /opt/smb-sale-backups
-    - if [ -f /opt/smb-sale/server/data/smb.db ]; then d=/opt/smb-sale-backups/$(date +%Y%m%d-%H%M%S); mkdir -p "$d"; cp -a /opt/smb-sale/server/data/smb.db* "$d"/; ls -1dt /opt/smb-sale-backups/*/ | tail -n +11 | xargs -r rm -rf; fi
-    - systemctl restart smb-sale
-    - sleep 3
-    - systemctl status smb-sale --no-pager -l || true
+    # --- 1. 宿主机目录准备 ---
+    - docker run --rm -v /opt:/opt alpine:3.20
+      mkdir -p "$DEPLOY_DIR/server/data" "$DEPLOY_DIR/server/uploads"
+    # --- 2. 代码同步到宿主机部署目录 ---
+    # 走 tar 管道：job 容器 → 辅助容器（挂载宿主 /opt）→ 宿主目录。
+    # 不能用 -v $PWD:/src：job 容器里创建的容器由宿主机 daemon 启动，
+    # bind mount 路径按宿主机解析，job 的工作目录在宿主机上不存在。
+    # 排除 node_modules / dist / .git / server/data / server/uploads：
+    # 依赖与前端产物都在镜像里构建，数据目录是线上库绝不能覆盖。
+    - tar -cf - --exclude=node_modules --exclude=.git --exclude=dist
+      --exclude=server/data --exclude=server/uploads --exclude=.workbuddy
+      Dockerfile docker-compose.yml .dockerignore
+      package.json package-lock.json index.html vite.config.js server src
+      | docker run --rm -i -v /opt:/opt alpine:3.20 tar -xf - -C "$DEPLOY_DIR"
+    # --- 3. 重启前备份数据库（含 -wal / -shm）---
+    # 表结构迁移在服务启动时自动执行，没有备份无法回滚；只保留最近 10 份。
+    - >
+      docker run --rm -v /opt:/opt alpine:3.20 sh -c
+      'set -e
+      DEPLOY='"$DEPLOY_DIR"'
+      DB="$DEPLOY/server/data/smb.db"
+      if [ -f "$DB" ]; then
+        d="${DEPLOY}-backups/$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$d"
+        cp -a "$DB"* "$d"/
+        echo "已备份数据库到 $d"
+        ls -1dt "${DEPLOY}-backups"/*/ 2>/dev/null | tail -n +11 | xargs -r rm -rf
+      else
+        echo "未找到数据库，跳过备份（首次部署）"
+      fi'
+    # --- 4. 起服务 ---
+    # compose 文件在宿主机上，job 容器自身看不到，必须借辅助容器执行
+    - docker run --rm
+      -v /opt:/opt
+      -v /var/run/docker.sock:/var/run/docker.sock
+      -w "$DEPLOY_DIR"
+      docker:cli
+      docker compose up -d --build
+    # --- 5. 健康检查，等容器 healthy，最多约 60s ---
+    - |
+      for i in $(seq 1 20); do
+        st=$(docker inspect -f '{{.State.Health.Status}}' smb-sale 2>/dev/null || echo missing)
+        echo "[$i] smb-sale health: $st"
+        if [ "$st" = "healthy" ]; then break; fi
+        if [ "$st" = "unhealthy" ]; then
+          echo "容器不健康，最近日志："
+          docker logs --tail 50 smb-sale
+          exit 1
+        fi
+        sleep 3
+      done
+      if [ "$(docker inspect -f '{{.State.Health.Status}}' smb-sale 2>/dev/null)" != "healthy" ]; then
+        echo "健康检查超时，最近日志："
+        docker logs --tail 50 smb-sale
+        exit 1
+      fi
+    # --- 6. 清理悬空镜像与构建缓存 ---
+    # 云服务器 50G 盘只剩 13G 可用，不清会越跑越满
+    - docker image prune -f --filter "dangling=true"
+    - docker builder prune -f
+  environment:
+    name: cloud
