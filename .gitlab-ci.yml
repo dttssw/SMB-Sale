@@ -61,21 +61,14 @@ deploy:
       package.json package-lock.json index.html vite.config.js server src
       | docker run --rm -i -v /opt:/opt alpine:3.20 tar -xf - -C "$DEPLOY_DIR"
     # --- 3. 重启前备份数据库（含 -wal / -shm）---
-    # 表结构迁移在服务启动时自动执行，没有备份无法回滚；只保留最近 10 份。
-    - >
-      docker run --rm -v /opt:/opt alpine:3.20 sh -c
-      'set -e
-      DEPLOY='"$DEPLOY_DIR"'
-      DB="$DEPLOY/server/data/smb.db"
-      if [ -f "$DB" ]; then
-        d="${DEPLOY}-backups/$(date +%Y%m%d-%H%M%S)"
-        mkdir -p "$d"
-        cp -a "$DB"* "$d"/
-        echo "已备份数据库到 $d"
-        ls -1dt "${DEPLOY}-backups"/*/ 2>/dev/null | tail -n +11 | xargs -r rm -rf
-      else
-        echo "未找到数据库，跳过备份（首次部署）"
-      fi'
+    # 逻辑在 scripts/backup-db.sh 里：多行 sh -c 会被 GitLab Runner 折叠成
+    # 一行（"collapsed multi-line command"），if/then 挤一起直接 syntax error，
+    # 所以单独成文件通过 volume 挂进辅助容器执行。
+    - docker run --rm
+      -v /opt:/opt
+      -v "$CI_PROJECT_DIR/scripts:/scripts:ro"
+      alpine:3.20
+      sh /scripts/backup-db.sh "$DEPLOY_DIR"
     # --- 4. 起服务 ---
     # compose 文件在宿主机上，job 容器自身看不到，必须借辅助容器执行
     - docker run --rm
