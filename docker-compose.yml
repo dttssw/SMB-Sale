@@ -1,5 +1,8 @@
-# SMB 销售工作台 —— 云服务器部署（118.195.164.38）
-# 部署目录：/opt/smb-sale，CI 的 deploy 阶段在宿主机上执行 docker compose up -d。
+# SMB 销售工作台 —— Docker 部署方案（当前未启用，留作将来重新上云的参考）
+#
+# 现状：线上跑在虚拟机 172.16.43.132 的 systemd 服务上，.gitlab-ci.yml 走 rsync + systemctl。
+# 曾短暂部署在云服务器 118.195.164.38，该环境已下线（GitLab 项目与群组已删除、容器已移除）。
+# 若要重新启用：把 CI 的 deploy 阶段换回 docker compose 方案，部署目录 /opt/smb-sale。
 #
 # 数据库与上传文件走宿主机 bind mount，不进镜像：
 #   ./server/data    -> SQLite 库（含 -wal / -shm），表结构迁移在服务启动时自动执行
