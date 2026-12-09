@@ -3,7 +3,7 @@ import Icon from './icons.jsx';
 import NotesSection from './NotesSection.jsx';
 import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
-import { skuEntriesOf, isServiceOnly, basePriceOf } from '../utils/sku.js';
+import { skuEntriesOf, isServiceOnly, isOpenEnded, basePriceOf } from '../utils/sku.js';
 import { RENEW_WINDOW_DAYS } from '../data/constants.js';
 
 function Fact({ label, value }) {
@@ -23,7 +23,7 @@ function statusBadge(status) {
 }
 
 function projectExpiryBadge(project) {
-  if (project.status !== 'won' || !project.expiryDate || isServiceOnly(project)) return null;
+  if (project.status !== 'won' || isServiceOnly(project) || isOpenEnded(project) || !project.expiryDate) return null;
   const days = daysUntil(project.expiryDate);
   if (days == null) return null;
   if (days < 0) return { label: `已到期 ${-days} 天`, tone: 'danger' };
@@ -120,6 +120,7 @@ export function ProjectDetail({
   onNotesChanged,
 }) {
   const serviceOnly = isServiceOnly(project);
+  const openEnded = isOpenEnded(project);
   const expiry = projectExpiryBadge(project);
   const actions = [
     { label: '编辑项目', icon: 'edit', onClick: onEdit },
@@ -133,7 +134,7 @@ export function ProjectDetail({
     ...(project.status === 'active'
       ? [{ label: '赢单 / 签约', icon: 'check', tone: 'major', onClick: onWin }]
       : []),
-    ...(project.status === 'won' && !serviceOnly
+    ...(project.status === 'won' && !serviceOnly && !openEnded
       ? [{ label: '新建续约项目', icon: 'refresh', tone: 'major', onClick: onRenew }]
       : []),
     { label: '删除项目', icon: 'trash', tone: 'danger', onClick: onDelete },
@@ -141,7 +142,9 @@ export function ProjectDetail({
   const hint =
     project.status === 'won' && serviceOnly
       ? '该项目已赢单，成交金额已保存；PS 人天服务一次性交付，没有订阅期限，也不产生续约'
-      : statusCopy[project.status];
+      : project.status === 'won' && openEnded
+        ? '该项目已赢单，只保存订阅开始时间，不限定订阅结束时间，也不产生续约'
+        : statusCopy[project.status];
 
   return (
     <div className="customer-detail">
@@ -187,7 +190,7 @@ export function ProjectDetail({
               {project.status === 'won' && !serviceOnly && (
                 <>
                   <Fact label="订阅开始" value={formatDate(project.startDate)} />
-                  <Fact label="订阅到期" value={formatDate(project.expiryDate)} />
+                  <Fact label="订阅到期" value={openEnded ? '不设到期' : formatDate(project.expiryDate)} />
                 </>
               )}
               {project.status === 'won' && serviceOnly && (

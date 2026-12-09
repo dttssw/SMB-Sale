@@ -478,3 +478,32 @@ const clearedServiceProjects = clearServiceSubscriptionDates();
 if (clearedServiceProjects) {
   console.log(`✅ 已清理 ${clearedServiceProjects} 个 PS 人天服务项目的订阅期限`);
 }
+
+/**
+ * TokenLab Credits 只保存订阅开始时间，不限定结束时间。
+ * 清理纯 TokenLab Credits（可混 PS）项目早期写入的到期时间，保留开始时间；
+ * 混入普通订阅 SKU 的项目不动。幂等，每次启动跑一遍。
+ */
+function clearOpenEndedExpiryDates() {
+  const rows = db
+    .prepare(
+      `SELECT id, skus FROM projects
+       WHERE skus LIKE '%TokenLab Credits%' AND expiryDate IS NOT NULL`
+    )
+    .all();
+  const noExpirySkus = new Set(['PS人天服务', 'TokenLab Credits']);
+  const update = db.prepare(`UPDATE projects SET expiryDate = NULL WHERE id = ?`);
+  let cleared = 0;
+  for (const row of rows) {
+    const skus = parseSkus(row);
+    if (!skus.includes('TokenLab Credits') || !skus.every((sku) => noExpirySkus.has(sku))) continue;
+    update.run(row.id);
+    cleared += 1;
+  }
+  return cleared;
+}
+
+const clearedOpenEndedProjects = clearOpenEndedExpiryDates();
+if (clearedOpenEndedProjects) {
+  console.log(`✅ 已清理 ${clearedOpenEndedProjects} 个 TokenLab Credits 项目的订阅到期时间`);
+}

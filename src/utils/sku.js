@@ -1,7 +1,7 @@
 // SKU 多值工具
 // 数据库/接口里的 skus 可能是数组，也可能是 JSON 数组文本（如 '["Duo","PS人天服务"]'）；
 // 历史记录只有单个 plan 字段，这里统一回退成 [plan]，让表单与详情都能拿到完整列表。
-import { SERVICE_SKU, SKU_PRICE } from '../data/constants.js';
+import { SERVICE_SKU, TOKENLAB_SKU, NO_EXPIRY_SKUS, SKU_PRICE } from '../data/constants.js';
 
 export function parseSkus(value) {
   if (Array.isArray(value)) return value;
@@ -187,4 +187,11 @@ export function entriesToPayload(entries) {
 export function isServiceOnly(record) {
   const skus = skusOf(record);
   return skus.length > 0 && skus.every((sku) => sku === SERVICE_SKU);
+}
+
+// TokenLab Credits（可混 PS 人天服务）只保存订阅开始时间，不设置到期时间；
+// 一旦混入普通订阅 SKU，项目仍需按普通订阅规则填写到期时间。
+export function isOpenEnded(record) {
+  const skus = skusOf(record);
+  return skus.includes(TOKENLAB_SKU) && skus.every((sku) => NO_EXPIRY_SKUS.has(sku));
 }

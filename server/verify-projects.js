@@ -120,6 +120,48 @@ assert.equal(projects.length, 2);
 assert.equal(projects[0].customerName, '多项目客户');
 assert.equal(projects[0].partnerName, '合作伙伴 A');
 
+const tokenProject = await post('/projects', {
+  id: 'proj-token',
+  name: 'TokenLab Credits 项目',
+  customerId: 'cust-a',
+  category: 'new',
+  expectedAmount: 100,
+  skus: ['TokenLab Credits'],
+});
+assert.equal(tokenProject.status, 201, JSON.stringify(tokenProject.body));
+const tokenWin = await post('/projects/proj-token/win', {
+  contractAmount: 100,
+  startDate: '2026-12-01',
+  skus: ['TokenLab Credits'],
+});
+assert.equal(tokenWin.status, 200, JSON.stringify(tokenWin.body));
+assert.equal(tokenWin.body.project.startDate, '2026-12-01');
+assert.equal(tokenWin.body.project.expiryDate, null);
+assert.equal((await post('/projects/proj-token/renew', {})).status, 409);
+
+const mixedProject = await post('/projects', {
+  id: 'proj-token-mixed',
+  name: 'TokenLab 混普通订阅项目',
+  customerId: 'cust-a',
+  category: 'new',
+  expectedAmount: 10000,
+  skus: ['TokenLab Credits', '旗舰版'],
+});
+assert.equal(mixedProject.status, 201, JSON.stringify(mixedProject.body));
+assert.equal((await post('/projects/proj-token-mixed/win', {
+  contractAmount: 10000,
+  startDate: '2026-12-01',
+  skus: ['TokenLab Credits', '旗舰版'],
+})).status, 400);
+const mixedWin = await post('/projects/proj-token-mixed/win', {
+  contractAmount: 10000,
+  startDate: '2026-12-01',
+  expiryDate: '2027-11-30',
+  skus: ['TokenLab Credits', '旗舰版'],
+});
+assert.equal(mixedWin.status, 200, JSON.stringify(mixedWin.body));
+assert.equal(mixedWin.body.project.expiryDate, '2027-11-30');
+
 const won1 = await post('/projects/proj-1/win', {
   contractAmount: 125000,
   startDate: '2026-11-01',
@@ -179,7 +221,7 @@ assert.equal((await post('/projects/proj-2/restore')).body.status, 'active');
 const customerList = (await request('/customers')).body;
 const multi = customerList.find((row) => row.id === 'cust-a');
 assert.equal(multi.activeProjectCount, 2);
-assert.equal(multi.signedProjectCount, 1);
+assert.equal(multi.signedProjectCount, 3);
 
 assert.equal((await del('/partners/partner-a')).status, 200);
 assert.equal((await request('/projects/proj-2')).body.partnerId, null);
@@ -193,6 +235,8 @@ assert.equal(sync2.status, 200);
 assert.equal(sync2.body.created, 0);
 assert.equal(db.prepare(`SELECT COUNT(*) AS c FROM projects WHERE sourceProjectId = 'proj-1'`).get().c, 1);
 
+// 模拟历史 TokenLab 项目误存过到期时间，重启后应只清到期、保留开始时间。
+db.prepare(`UPDATE projects SET expiryDate = '2027-11-30' WHERE id = 'proj-token'`).run();
 server.close();
 db.close();
 
@@ -201,14 +245,15 @@ const child = spawnSync(
   [
     '--input-type=module',
     '-e',
-    `const m=await import('./db.js'); const rows=m.db.prepare(\"select name from sqlite_master where type='table'\").all().map(r=>r.name); console.log(JSON.stringify({tables:rows, projects:m.db.prepare('select count(*) c from projects').get().c, legacy:m.db.prepare(\"select count(*) c from sqlite_master where type='table' and name in ('contracts','prospects')\").get().c})); m.db.close();`,
+    `const m=await import('./db.js'); const rows=m.db.prepare(\"select name from sqlite_master where type='table'\").all().map(r=>r.name); const token=m.db.prepare(\"select startDate, expiryDate from projects where id='proj-token'\").get(); console.log(JSON.stringify({tables:rows, projects:m.db.prepare('select count(*) c from projects').get().c, legacy:m.db.prepare(\"select count(*) c from sqlite_master where type='table' and name in ('contracts','prospects')\").get().c, token})); m.db.close();`,
   ],
   { cwd: path.join(process.cwd(), 'server'), env: { ...process.env, SMB_DB_FILE: dbFile }, encoding: 'utf8' }
 );
 assert.equal(child.status, 0, child.stderr);
-const restart = JSON.parse(child.stdout.trim());
-assert.equal(restart.projects, 7);
+const restart = JSON.parse(child.stdout.trim().split('\n').at(-1));
+assert.equal(restart.projects, 9);
 assert.equal(restart.legacy, 0);
+assert.deepEqual(restart.token, { startDate: '2026-12-01', expiryDate: null });
 assert.ok(restart.tables.includes('legacy_contracts'));
 assert.ok(restart.tables.includes('legacy_prospects'));
 

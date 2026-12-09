@@ -1,5 +1,9 @@
 // PS 人天服务是一次性交付的服务类 SKU，不产生订阅期限
 export const SERVICE_SKU = 'PS人天服务';
+// TokenLab Credits 只记录订阅开始时间，不限定到期时间
+export const TOKENLAB_SKU = 'TokenLab Credits';
+// 这些 SKU 本身都没有到期时间；混选普通订阅 SKU 时仍按普通订阅项目处理
+export const NO_EXPIRY_SKUS = new Set([SERVICE_SKU, TOKENLAB_SKU]);
 
 // 项目 SKU：project.skus 为完整数组，展示与编辑共用这一套选项。
 export const SKUS = [
@@ -11,7 +15,7 @@ export const SKUS = [
   'SaaS旗舰版',
   'Duo',
   'Duo Credit',
-  'TokenLab Credits',
+  TOKENLAB_SKU,
   SERVICE_SKU,
 ];
 

@@ -19,6 +19,8 @@ const LOST = 'lost';
 const STATUSES = [ACTIVE, WATCHING, WON, LOST];
 const CATEGORY = ['new', 'renew'];
 const SERVICE_SKU = 'PS人天服务';
+const TOKENLAB_SKU = 'TokenLab Credits';
+const NO_EXPIRY_SKUS = new Set([SERVICE_SKU, TOKENLAB_SKU]);
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -75,6 +77,11 @@ function parseSkus(value) {
 // PS 人天服务是一次性交付，不产生订阅开始 / 到期；只有全部 SKU 都是它时才按服务项目处理
 function isServiceOnly(skus) {
   return skus.length > 0 && skus.every((sku) => sku === SERVICE_SKU);
+}
+
+// TokenLab Credits（可混 PS）只保存开始时间；混入普通订阅 SKU 时仍需到期时间。
+function isOpenEnded(skus) {
+  return skus.includes(TOKENLAB_SKU) && skus.every((sku) => NO_EXPIRY_SKUS.has(sku));
 }
 
 // 每条 SKU 的数量：入参可能是对象，也可能是 JSON 文本；只保留当前项目里存在的 SKU，缺省按 1 计
@@ -237,6 +244,7 @@ function validateProjectPayload(input, existing = null) {
 
   const skus = parseSkus(input.skus !== undefined ? input.skus : existing?.skus);
   const serviceOnly = isServiceOnly(skus);
+  const openEnded = isOpenEnded(skus);
   const skuQty = parseSkuQty(input.skuQty !== undefined ? input.skuQty : existing?.skuQty, skus);
   const skuPrice = parseSkuPrice(input.skuPrice !== undefined ? input.skuPrice : existing?.skuPrice, skus);
   const skuDiscount = parseSkuDiscount(
@@ -256,10 +264,13 @@ function validateProjectPayload(input, existing = null) {
   const expiryDate = trim(input.expiryDate ?? existing?.expiryDate) || null;
   if (status === WON) {
     if (!Number.isFinite(contractAmount) || contractAmount <= 0) throw httpError(400, '已签项目必须填写成交金额');
-    // PS 人天服务一次性交付，不校验也不保存订阅期限
+    // PS 人天服务不保存订阅期限；TokenLab Credits 只要求开始时间，不要求到期时间。
     if (!serviceOnly) {
-      if (!startDate || !expiryDate) throw httpError(400, '已签项目必须填写订阅开始和到期时间');
-      if (startDate > expiryDate) throw httpError(400, '订阅开始时间不能晚于到期时间');
+      if (!startDate) throw httpError(400, '已签项目必须填写订阅开始时间');
+      if (!openEnded) {
+        if (!expiryDate) throw httpError(400, '已签项目必须填写订阅到期时间');
+        if (startDate > expiryDate) throw httpError(400, '订阅开始时间不能晚于到期时间');
+      }
     }
   } else if (status === ACTIVE) {
     contractAmount = null;
@@ -295,7 +306,7 @@ function validateProjectPayload(input, existing = null) {
     expectedAmount,
     contractAmount: status === WON ? contractAmount : null,
     startDate: status === WON && !serviceOnly ? startDate : null,
-    expiryDate: status === WON && serviceOnly ? null : expiryDate,
+    expiryDate: (serviceOnly || openEnded) ? null : expiryDate,
     skus,
     skuQty,
     skuPrice,
@@ -806,6 +817,7 @@ app.post('/api/projects/:id/win', (req, res, next) => {
     const expiryDate = trim(body.expiryDate);
     const skus = body.skus !== undefined ? parseSkus(body.skus) : parseSkus(existing.skus);
     const serviceOnly = isServiceOnly(skus);
+    const openEnded = isOpenEnded(skus);
     const skuQty = parseSkuQty(body.skuQty !== undefined ? body.skuQty : existing.skuQty, skus);
     const skuPrice = parseSkuPrice(body.skuPrice !== undefined ? body.skuPrice : existing.skuPrice, skus);
     const skuDiscount = parseSkuDiscount(
@@ -817,8 +829,11 @@ app.post('/api/projects/:id/win', (req, res, next) => {
     const amount = skuTotal != null ? skuTotal : num(body.contractAmount, 0);
     if (amount <= 0) throw httpError(400, '成交金额必须大于 0');
     if (!serviceOnly) {
-      if (!startDate || !expiryDate) throw httpError(400, '请选择订阅开始和到期时间');
-      if (startDate > expiryDate) throw httpError(400, '订阅开始时间不能晚于到期时间');
+      if (!startDate) throw httpError(400, '请选择订阅开始时间');
+      if (!openEnded) {
+        if (!expiryDate) throw httpError(400, '请选择订阅到期时间');
+        if (startDate > expiryDate) throw httpError(400, '订阅开始时间不能晚于到期时间');
+      }
     }
 
     const dealId = db.transaction(() => {
@@ -839,7 +854,7 @@ app.post('/api/projects/:id/win', (req, res, next) => {
       `).run(
         amount,
         serviceOnly ? null : startDate,
-        serviceOnly ? null : expiryDate,
+        (serviceOnly || openEnded) ? null : expiryDate,
         JSON.stringify(skus),
         JSON.stringify(skuQty),
         JSON.stringify(skuPrice),
@@ -877,6 +892,9 @@ app.post('/api/projects/:id/renew', (req, res, next) => {
     if (source.status !== WON) throw httpError(409, '只有已签项目才能新建续约');
     if (isServiceOnly(parseSkus(source.skus))) {
       throw httpError(409, 'PS 人天服务是一次性交付，没有订阅期限，不需要续约');
+    }
+    if (isOpenEnded(parseSkus(source.skus)) || !source.expiryDate) {
+      throw httpError(409, '该项目不限定订阅结束时间，不需要续约');
     }
     const activeRenew = db
       .prepare(`SELECT id FROM projects WHERE sourceProjectId = ? AND status IN ('active', 'watching') LIMIT 1`)

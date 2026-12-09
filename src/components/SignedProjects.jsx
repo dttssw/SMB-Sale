@@ -6,13 +6,14 @@ import useFitPaging from '../hooks/useFitPaging.js';
 import { useViewport } from '../hooks/useViewportFit.js';
 import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
-import { skuEntriesOf, isServiceOnly } from '../utils/sku.js';
+import { skuEntriesOf, isServiceOnly, isOpenEnded } from '../utils/sku.js';
 import { RENEW_WINDOW_DAYS } from '../data/constants.js';
 
 const FALLBACK_ROWS = 8;
 
 function statusOf(project) {
   if (isServiceOnly(project)) return { label: '一次性交付', tone: 'info' };
+  if (isOpenEnded(project)) return { label: '不设到期', tone: 'info' };
   const days = daysUntil(project.expiryDate);
   if (days == null) return { label: '未设置到期', tone: 'info' };
   if (days < 0) return { label: `已到期 ${-days} 天`, tone: 'danger' };
@@ -43,7 +44,7 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
   } = useFitPaging({ count: sorted.length, viewportHeight: viewport.height, fallbackRows: FALLBACK_ROWS });
   const paged = slicePage(sorted);
   const stableCount = sorted.filter(
-    (project) => !isServiceOnly(project) && daysUntil(project.expiryDate) > RENEW_WINDOW_DAYS
+    (project) => !isServiceOnly(project) && (isOpenEnded(project) || daysUntil(project.expiryDate) > RENEW_WINDOW_DAYS)
   ).length;
   const expiringCount = sorted.filter((project) => {
     if (isServiceOnly(project)) return false;
@@ -51,6 +52,7 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
     return days != null && days <= RENEW_WINDOW_DAYS;
   }).length;
   const serviceCount = sorted.filter((project) => isServiceOnly(project)).length;
+  const openEndedCount = sorted.filter((project) => isOpenEnded(project)).length;
 
   const handleRowClick = (e, row) => {
     if (e.target.closest('button, a, input, select, textarea, label')) return;
@@ -78,6 +80,7 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
         <span className="pill pill-ok">正常稳定 {stableCount}</span>
         <span className="pill pill-warn">临期 / 已到期 {expiringCount}</span>
         {serviceCount > 0 && <span className="pill pill-info">一次性交付 {serviceCount}</span>}
+        {openEndedCount > 0 && <span className="pill pill-info">不设到期 {openEndedCount}</span>}
       </div>
       <div
         className="table-wrap fit-scroll"
@@ -101,6 +104,7 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
             {paged.map((project) => {
               const status = statusOf(project);
               const serviceOnly = isServiceOnly(project);
+              const openEnded = isOpenEnded(project);
               const entries = skuEntriesOf(project);
               return (
                 <tr key={project.id} className="row-clickable" onClick={(e) => handleRowClick(e, project)}>
@@ -140,13 +144,13 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
                   <td className="num strong">{formatMoney(project.contractAmount)}</td>
                   <td className="num">
                     {serviceOnly ? '—' : formatDate(project.startDate)}
-                    <div className="cell-sub">{serviceOnly ? '无订阅期限' : `至 ${formatDate(project.expiryDate)}`}</div>
+                    <div className="cell-sub">{serviceOnly ? '无订阅期限' : openEnded ? '不设到期' : `至 ${formatDate(project.expiryDate)}`}</div>
                   </td>
                   <td>
                     <Badge tone={status.tone}>{status.label}</Badge>
                   </td>
                   <td className="ops">
-                    {!serviceOnly && (
+                    {!serviceOnly && !openEnded && (
                       <button
                         type="button"
                         className="link-btn ok"

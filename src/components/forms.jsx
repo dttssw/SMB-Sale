@@ -8,6 +8,7 @@ import {
   priceFromDiscount,
   skuEntriesOf,
   skuTotalOf,
+  isOpenEnded,
 } from '../utils/sku.js';
 import { SKUS, SERVICE_SKU } from '../data/constants.js';
 import DatePicker from './DatePicker.jsx';
@@ -228,11 +229,12 @@ export function ProjectForm({
   // 只选了 PS 人天服务 = 一次性交付的服务项目，不填订阅开始 / 到期
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
+  const openEnded = isOpenEnded({ skus: pickedSkus });
   // 金额不手填：按各条 SKU 的实际金额 × 数量自动汇总
   const total = skuTotalOf(form.skus);
 
   const onStartDateChange = (value) =>
-    setForm((prev) => ({ ...prev, startDate: value, expiryDate: oneYearFrom(value) }));
+    setForm((prev) => ({ ...prev, startDate: value, expiryDate: openEnded ? null : oneYearFrom(value) }));
   const onExpiryDateChange = (value) =>
     setForm((prev) => ({ ...prev, expiryDate: value, startDate: oneYearBefore(value) }));
 
@@ -244,8 +246,11 @@ export function ProjectForm({
     if (total <= 0) return setError('请填写每条 SKU 的实际金额');
     if (isSigned) {
       if (!serviceOnly) {
-        if (!form.startDate || !form.expiryDate) return setError('请选择订阅开始和到期时间');
-        if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
+        if (!form.startDate) return setError('请选择订阅开始时间');
+        if (!openEnded) {
+          if (!form.expiryDate) return setError('请选择订阅到期时间');
+          if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
+        }
       }
     }
 
@@ -272,7 +277,7 @@ export function ProjectForm({
         expectedAmount: total,
         contractAmount: isSigned ? total : null,
         startDate: isSigned && !serviceOnly ? form.startDate : null,
-        expiryDate: isSigned ? (serviceOnly ? null : form.expiryDate) : form.expiryDate || null,
+        expiryDate: isSigned ? ((serviceOnly || openEnded) ? null : form.expiryDate) : form.expiryDate || null,
         category: isSigned ? form.category || null : form.category,
       });
     } catch (err) {
@@ -380,10 +385,17 @@ export function ProjectForm({
           <Field label="订阅开始时间" required>
             <DatePicker value={form.startDate} onChange={onStartDateChange} clearable={false} />
           </Field>
-          <Field label="订阅到期时间" required>
-            <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
-          </Field>
+          {!openEnded && (
+            <Field label="订阅到期时间" required>
+              <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
+            </Field>
+          )}
         </>
+      )}
+      {isSigned && openEnded && (
+        <div className="form-note">
+          TokenLab Credits 只记录订阅开始时间，不限定订阅结束时间，也不会进入续约提醒。
+        </div>
       )}
       {isSigned && serviceOnly && (
         <div className="form-note">
@@ -412,9 +424,10 @@ export function WinProjectForm({ project, onSave, onCancel }) {
   const [error, setError] = useState('');
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
+  const openEnded = isOpenEnded({ skus: pickedSkus });
   const total = skuTotalOf(form.skus);
   const onStartDateChange = (value) =>
-    setForm((prev) => ({ ...prev, startDate: value, expiryDate: oneYearFrom(value) }));
+    setForm((prev) => ({ ...prev, startDate: value, expiryDate: openEnded ? null : oneYearFrom(value) }));
   const onExpiryDateChange = (value) =>
     setForm((prev) => ({ ...prev, expiryDate: value, startDate: oneYearBefore(value) }));
 
@@ -424,14 +437,17 @@ export function WinProjectForm({ project, onSave, onCancel }) {
     if (!skus.length) return setError('请选择 SKU');
     if (total <= 0) return setError('请填写每条 SKU 的实际金额');
     if (!serviceOnly) {
-      if (!form.startDate || !form.expiryDate) return setError('请选择订阅开始和到期时间');
-      if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
+      if (!form.startDate) return setError('请选择订阅开始时间');
+      if (!openEnded) {
+        if (!form.expiryDate) return setError('请选择订阅到期时间');
+        if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
+      }
     }
     onSave({
       contractAmount: total,
       expectedAmount: total,
       startDate: serviceOnly ? null : form.startDate,
-      expiryDate: serviceOnly ? null : form.expiryDate,
+      expiryDate: (serviceOnly || openEnded) ? null : form.expiryDate,
       skus,
       skuQty,
       skuPrice,
@@ -459,10 +475,17 @@ export function WinProjectForm({ project, onSave, onCancel }) {
           <Field label="订阅开始时间" required>
             <DatePicker value={form.startDate} onChange={onStartDateChange} clearable={false} />
           </Field>
-          <Field label="订阅到期时间" required>
-            <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
-          </Field>
+          {!openEnded && (
+            <Field label="订阅到期时间" required>
+              <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
+            </Field>
+          )}
         </>
+      )}
+      {openEnded && (
+        <div className="form-note">
+          TokenLab Credits 只记录订阅开始时间，不限定订阅结束时间，也不会进入续约提醒。
+        </div>
       )}
       {error && <div className="form-error">{error}</div>}
       <Actions onCancel={onCancel} />
