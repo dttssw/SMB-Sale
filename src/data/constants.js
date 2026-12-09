@@ -11,6 +11,7 @@ export const SKUS = [
   'SaaS旗舰版',
   'Duo',
   'Duo Credit',
+  'TokenLab Credits',
   SERVICE_SKU,
 ];
 
@@ -26,6 +27,7 @@ export const SKU_PRICE = {
   SaaS旗舰版: 9988,
   Duo: 2399,
   'Duo Credit': 1,
+  'TokenLab Credits': 1,
   [SERVICE_SKU]: 12000,
 };
 
