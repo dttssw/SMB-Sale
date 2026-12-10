@@ -6,6 +6,23 @@ stages:
   - build
   - deploy
 
+# 手动数据导出：用 DB_EXPORT=1 变量触发流水线时执行，把线上数据打包成制品供下载。
+# 平时的 push 流水线不触发（变量不存在，job 被跳过）。
+# 用法（本机，GITLAB_HOST=172.16.43.132 glab）：
+#   glab api -X POST "projects/1/pipeline" -f ref=main -f "variables[0][key]=DB_EXPORT" -f "variables[0][value]=1"
+export-data:
+  stage: build
+  tags:
+    - smb-sale
+  rules:
+    - if: '$DB_EXPORT == "1"'
+  script:
+    - cd /opt/smb-sale && tar czf "$CI_PROJECT_DIR/smb-data.tar.gz" server/data server/uploads && ls -lh "$CI_PROJECT_DIR/smb-data.tar.gz"
+  artifacts:
+    paths:
+      - smb-data.tar.gz
+    expire_in: 1 hour
+
 build:
   stage: build
   tags:
