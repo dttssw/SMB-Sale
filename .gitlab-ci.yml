@@ -6,16 +6,19 @@ stages:
   - build
   - deploy
 
-# 手动数据导出：用 DB_EXPORT=1 变量触发流水线时执行，把线上数据打包成制品供下载。
-# 平时的 push 流水线不触发（变量不存在，job 被跳过）。
-# 用法（本机，GITLAB_HOST=172.16.43.132 glab）：
-#   glab api -X POST "projects/1/pipeline" -f ref=main -f "variables[0][key]=DB_EXPORT" -f "variables[0][value]=1"
+# 手动数据导出：流水线里的手动 job，平时不会自动执行，需要时在页面上点 play
+# 或用 API 触发（GITLAB_HOST=172.16.43.132 glab，项目 id=1）：
+#   1. glab api -X POST "projects/1/pipeline" -f ref=main          # 新建流水线
+#   2. glab api "projects/1/pipelines/<id>/jobs"                   # 找到 export-data 的 job id
+#   3. glab api -X POST "projects/1/jobs/<job_id>/play"            # 手动运行，导出为制品
+#   4. glab api "projects/1/jobs/<job_id>/artifacts/smb-data.tar.gz" > smb-data.tar.gz
 export-data:
   stage: build
   tags:
     - smb-sale
   rules:
-    - if: '$DB_EXPORT == "1"'
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
   script:
     - cd /opt/smb-sale && tar czf "$CI_PROJECT_DIR/smb-data.tar.gz" server/data server/uploads && ls -lh "$CI_PROJECT_DIR/smb-data.tar.gz"
   artifacts:
