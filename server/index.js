@@ -21,6 +21,9 @@ const CATEGORY = ['new', 'renew'];
 const SERVICE_SKU = 'PS人天服务';
 const TOKENLAB_SKU = 'TokenLab Credits';
 const NO_EXPIRY_SKUS = new Set([SERVICE_SKU, TOKENLAB_SKU]);
+// 不按「人 × 年」计价的 SKU：PS 人天服务按人天，TokenLab Credits / Duo Credit 按份一次性购买
+const NON_ANNUAL_SKUS = new Set([SERVICE_SKU, TOKENLAB_SKU, 'Duo Credit']);
+const MAX_TERM_YEARS = 50;
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
@@ -48,6 +51,7 @@ const upload = multer({
 
 const uid = () => Date.now().toString(36) + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
 const trim = (value) => String(value ?? '').trim();
+const pad2 = (n) => String(n).padStart(2, '0');
 const num = (value, fallback = 0) => {
   if (value === '' || value == null) return fallback;
   const parsed = Number(value);
@@ -145,14 +149,40 @@ function parseSkuDiscount(value, skus) {
   });
 }
 
-// 项目金额 = Σ 每条 SKU 的实际金额 × 数量；只要有一条没报价就返回 null，交回调用方兜底
-function skuAmountTotal(skus, skuQty, skuPrice) {
+// 由订阅起止日期反推订阅年限（整数年，默认 1）；与前端 termYearsBetween 用同一套规则
+function termExpiryOf(startDate, years) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate || '');
+  if (!m) return '';
+  const next = new Date(Number(m[1]) + years, Number(m[2]) - 1, Number(m[3]) - 1);
+  return `${next.getFullYear()}-${pad2(next.getMonth() + 1)}-${pad2(next.getDate())}`;
+}
+
+function termYearsFromDates(startDate, expiryDate) {
+  if (!startDate || !expiryDate) return 1;
+  for (let n = 1; n <= MAX_TERM_YEARS; n += 1) {
+    if (termExpiryOf(startDate, n) === expiryDate) return n;
+  }
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate);
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expiryDate);
+  if (!m1 || !m2) return 1;
+  const a = new Date(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const b = new Date(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
+  const days = Math.round((b - a) / 86400000) + 1;
+  if (!Number.isFinite(days) || days <= 0) return 1;
+  return Math.min(MAX_TERM_YEARS, Math.max(1, Math.round(days / 365.2425)));
+}
+
+// 项目金额 = Σ 每条 SKU 的小计；订阅类 SKU 小计 = 实际单价（元/人/年）× 数量 × 订阅年限，
+// 一次性 SKU（PS 人天服务 / Credits）× 数量；只要有一条没报价就返回 null，交回调用方兜底
+function skuAmountTotal(skus, skuQty, skuPrice, years = 1) {
   if (!skus.length) return null;
+  const term = Math.max(1, Math.round(Number(years) || 1));
   let total = 0;
   for (const sku of skus) {
     const price = skuPrice[sku];
     if (price == null) return null;
-    total += price * (skuQty[sku] || 1);
+    const factor = NON_ANNUAL_SKUS.has(sku) ? 1 : term;
+    total += price * (skuQty[sku] || 1) * factor;
   }
   return Math.round(total * 100) / 100;
 }
@@ -169,7 +199,6 @@ function withSkus(row) {
   };
 }
 
-const pad2 = (n) => String(n).padStart(2, '0');
 function dateKey(d) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
@@ -251,8 +280,15 @@ function validateProjectPayload(input, existing = null) {
     input.skuDiscount !== undefined ? input.skuDiscount : existing?.skuDiscount,
     skus
   );
-  // 金额以 SKU 明细为准（Σ 实际金额 × 数量）；老项目没有明细金额时才回退到传入的总额
-  const skuTotal = skuAmountTotal(skus, skuQty, skuPrice);
+  const startDate = trim(input.startDate ?? existing?.startDate) || null;
+  const expiryDate = trim(input.expiryDate ?? existing?.expiryDate) || null;
+  const termYears =
+    status === WON && !serviceOnly && !openEnded
+      ? termYearsFromDates(startDate, expiryDate)
+      : 1;
+  // 金额以 SKU 明细为准（订阅类：实际单价 × 数量 × 订阅年限；一次性 SKU 不乘年限）；
+  // 老项目没有明细金额时才回退到传入的总额
+  const skuTotal = skuAmountTotal(skus, skuQty, skuPrice, termYears);
   const expectedAmount = skuTotal != null ? skuTotal : num(input.expectedAmount ?? existing?.expectedAmount, 0);
   if (expectedAmount < 0) throw httpError(400, '预计金额不能小于 0');
 
@@ -260,8 +296,6 @@ function validateProjectPayload(input, existing = null) {
     input.contractAmount !== undefined ? input.contractAmount : existing?.contractAmount;
   contractAmount = contractAmount == null || contractAmount === '' ? null : num(contractAmount, NaN);
   if (skuTotal != null) contractAmount = skuTotal;
-  const startDate = trim(input.startDate ?? existing?.startDate) || null;
-  const expiryDate = trim(input.expiryDate ?? existing?.expiryDate) || null;
   if (status === WON) {
     if (!Number.isFinite(contractAmount) || contractAmount <= 0) throw httpError(400, '已签项目必须填写成交金额');
     // PS 人天服务不保存订阅期限；TokenLab Credits 只要求开始时间，不要求到期时间。
@@ -824,8 +858,9 @@ app.post('/api/projects/:id/win', (req, res, next) => {
       body.skuDiscount !== undefined ? body.skuDiscount : existing.skuDiscount,
       skus
     );
-    // 成交金额优先按 SKU 明细汇总，老项目没有明细金额时才用传入值
-    const skuTotal = skuAmountTotal(skus, skuQty, skuPrice);
+    // 成交金额优先按 SKU 明细汇总（含订阅年限），老项目没有明细金额时才用传入值
+    const termYears = serviceOnly || openEnded ? 1 : termYearsFromDates(startDate, expiryDate);
+    const skuTotal = skuAmountTotal(skus, skuQty, skuPrice, termYears);
     const amount = skuTotal != null ? skuTotal : num(body.contractAmount, 0);
     if (amount <= 0) throw httpError(400, '成交金额必须大于 0');
     if (!serviceOnly) {

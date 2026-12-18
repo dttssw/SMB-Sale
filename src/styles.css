@@ -410,7 +410,11 @@ button, input, select, textarea { font-family: inherit; }
 .sku-mini-label { white-space: nowrap; }
 .sku-base-price { font-size: var(--fs-xs); color: var(--fg); font-variant-numeric: tabular-nums; }
 .sku-input-wrap { display: inline-flex; align-items: center; gap: var(--s1); }
-.sku-unit { font-size: var(--fs-2xs); color: var(--fg-dim); }
+.sku-unit { font-size: var(--fs-2xs); color: var(--fg-dim); white-space: nowrap; }
+/* 订阅年限：数字输入 + 「年」单位 */
+.term-input { display: flex; align-items: center; gap: var(--s2); }
+.term-input input { flex: 1 1 auto; min-width: 0; }
+.term-input .sku-unit { font-size: var(--fs-xs); }
 .sku-row input.sku-discount,
 .sku-row input.sku-price {
   height: 28px; padding: 0 var(--s2);

@@ -57,45 +57,68 @@ export function isInCurrentWeek(dateStr) {
 }
 
 /**
- * 订阅默认一年：返回「开始时间 + 1 年 − 1 天」的到期时间。
- * 例如开始时间 2026-08-14 → 到期时间 2027-08-13。
+ * 订阅周期：开始时间 + N 年 − 1 天得到到期时间（默认 1 年）。
+ * 例如开始 2026-08-14、1 年 → 到期 2027-08-13；3 年 → 到期 2029-08-13。
  */
-export function oneYearFrom(dateStr) {
+export function termExpiry(dateStr, years = 1) {
   if (!dateStr) return '';
+  const n = Math.max(1, Math.round(Number(years) || 1));
   const d = parseDate(dateStr);
-  const next = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate() - 1);
+  const next = new Date(d.getFullYear() + n, d.getMonth(), d.getDate() - 1);
   const m = String(next.getMonth() + 1).padStart(2, '0');
   const day = String(next.getDate()).padStart(2, '0');
   return `${next.getFullYear()}-${m}-${day}`;
 }
 
 /**
- * 订阅默认一年（反向联动）：返回「到期时间 − 1 年 + 1 天」的开始时间，
- * 与 oneYearFrom 互为逆运算，天数逻辑完全一致。
- * 例如到期时间 2027-08-25 → 开始时间 2026-08-26。
+ * 订阅周期反向联动：到期时间 − N 年 + 1 天得到开始时间，与 termExpiry 互为逆运算。
+ * 例如到期 2027-08-25、1 年 → 开始 2026-08-26。
  */
-export function oneYearBefore(dateStr) {
-  if (!dateStr) return '';
-  const d = parseDate(dateStr);
-  const prev = new Date(d.getFullYear() - 1, d.getMonth(), d.getDate() + 1);
+export function termStart(expiryStr, years = 1) {
+  if (!expiryStr) return '';
+  const n = Math.max(1, Math.round(Number(years) || 1));
+  const d = parseDate(expiryStr);
+  const prev = new Date(d.getFullYear() - n, d.getMonth(), d.getDate() + 1);
   const m = String(prev.getMonth() + 1).padStart(2, '0');
   const day = String(prev.getDate()).padStart(2, '0');
   return `${prev.getFullYear()}-${m}-${day}`;
 }
 
+/** 兼容旧调用：默认 1 年 */
+export function oneYearFrom(dateStr) {
+  return termExpiry(dateStr, 1);
+}
+
+export function oneYearBefore(dateStr) {
+  return termStart(dateStr, 1);
+}
+
+/**
+ * 由起止日期反推订阅年限（整数年，至少 1 年）。
+ * 优先精确匹配「开始 + N 年 − 1 天」；手动挑的日期不完全对齐时按天数估算并四舍五入。
+ */
+export function termYearsBetween(startStr, expiryStr) {
+  if (!startStr || !expiryStr) return 1;
+  for (let n = 1; n <= 50; n += 1) {
+    if (termExpiry(startStr, n) === expiryStr) return n;
+  }
+  const days = Math.round((parseDate(expiryStr) - parseDate(startStr)) / 86400000) + 1;
+  if (!Number.isFinite(days) || days <= 0) return 1;
+  return Math.min(50, Math.max(1, Math.round(days / 365.2425)));
+}
+
 /**
  * 续约：以当前到期时间为基准，订阅开始时间顺延为到期日次日，
- * 订阅到期时间自动往后延长一年（与新开始时间保持「一年 − 一天」）。
- * 例如到期时间 2027-08-13 → 新开始 2027-08-14，新到期 2028-08-13。
+ * 订阅到期时间按年限自动延长（默认 1 年，与新开始时间保持「N 年 − 一天」）。
  */
-export function renewFrom(expiryDate) {
+export function renewFrom(expiryDate, years = 1) {
   if (!expiryDate) return { startDate: '', expiryDate: '' };
   const d = parseDate(expiryDate);
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
   const m = String(start.getMonth() + 1).padStart(2, '0');
   const day = String(start.getDate()).padStart(2, '0');
   const startDate = `${start.getFullYear()}-${m}-${day}`;
-  return { startDate, expiryDate: oneYearFrom(startDate) };
+  return { startDate, expiryDate: termExpiry(startDate, years) };
 }
 
 /**

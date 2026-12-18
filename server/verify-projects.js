@@ -180,6 +180,40 @@ assert.equal(wonAgain.status, 200);
 assert.equal(db.prepare(`SELECT COUNT(*) AS c FROM deals WHERE projectId = 'proj-1'`).get().c, 1);
 assert.equal((await request(`/projects?customerId=cust-a&status=active`)).body.length, 1);
 
+
+// 订阅年限：默认 1 年，一次性订阅多年时订阅类 SKU 按年限放大，PS 人天服务不乘年限
+const multiProject = await post('/projects', {
+  id: 'proj-multi',
+  name: '三年订阅项目',
+  customerId: 'cust-a',
+  category: 'new',
+  skus: ['专业版', 'PS人天服务'],
+  skuQty: { 专业版: 2, PS人天服务: 1 },
+  skuPrice: { 专业版: 2399, PS人天服务: 12000 },
+  skuDiscount: { 专业版: 100, PS人天服务: 100 },
+  startDate: '2026-01-01',
+  expiryDate: '2028-12-31',
+});
+assert.equal(multiProject.status, 201, JSON.stringify(multiProject.body));
+assert.equal(multiProject.body.expectedAmount, 4798 + 12000);
+const multiWin = await post('/projects/proj-multi/win', {
+  startDate: '2026-01-01',
+  expiryDate: '2028-12-31',
+  skus: ['专业版', 'PS人天服务'],
+  skuQty: { 专业版: 2, PS人天服务: 1 },
+  skuPrice: { 专业版: 2399, PS人天服务: 12000 },
+  skuDiscount: { 专业版: 100, PS人天服务: 100 },
+});
+assert.equal(multiWin.status, 200, JSON.stringify(multiWin.body));
+assert.equal(multiWin.body.project.contractAmount, 2399 * 2 * 3 + 12000);
+assert.equal(db.prepare(`SELECT amount FROM deals WHERE projectId = 'proj-multi'`).get().amount, 2399 * 2 * 3 + 12000);
+const multiEdit = await put('/projects/proj-multi', {
+  startDate: '2026-01-01',
+  expiryDate: '2027-12-31',
+});
+assert.equal(multiEdit.status, 200, JSON.stringify(multiEdit.body));
+assert.equal(multiEdit.body.contractAmount, 2399 * 2 * 2 + 12000);
+
 const renewal = await post('/projects/proj-1/renew', { name: '项目一续约', expectedAmount: 125000 });
 assert.equal(renewal.status, 201, JSON.stringify(renewal.body));
 assert.equal(renewal.body.category, 'renew');
@@ -221,7 +255,7 @@ assert.equal((await post('/projects/proj-2/restore')).body.status, 'active');
 const customerList = (await request('/customers')).body;
 const multi = customerList.find((row) => row.id === 'cust-a');
 assert.equal(multi.activeProjectCount, 2);
-assert.equal(multi.signedProjectCount, 3);
+assert.equal(multi.signedProjectCount, 4);
 
 assert.equal((await del('/partners/partner-a')).status, 200);
 assert.equal((await request('/projects/proj-2')).body.partnerId, null);
@@ -251,7 +285,7 @@ const child = spawnSync(
 );
 assert.equal(child.status, 0, child.stderr);
 const restart = JSON.parse(child.stdout.trim().split('\n').at(-1));
-assert.equal(restart.projects, 9);
+assert.equal(restart.projects, 10);
 assert.equal(restart.legacy, 0);
 assert.deepEqual(restart.token, { startDate: '2026-12-01', expiryDate: null });
 assert.ok(restart.tables.includes('legacy_contracts'));

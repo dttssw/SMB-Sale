@@ -3,7 +3,16 @@ import Icon from './icons.jsx';
 import NotesSection from './NotesSection.jsx';
 import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
-import { skuEntriesOf, isServiceOnly, isOpenEnded, basePriceOf } from '../utils/sku.js';
+import {
+  skuEntriesOf,
+  isServiceOnly,
+  isOpenEnded,
+  basePriceOf,
+  skuPriceUnit,
+  skuQtyUnit,
+  skuSubtotalOf,
+  termYearsOf,
+} from '../utils/sku.js';
 import { RENEW_WINDOW_DAYS } from '../data/constants.js';
 
 function Fact({ label, value }) {
@@ -34,22 +43,25 @@ function projectExpiryBadge(project) {
 
 function SkuValue({ project }) {
   const entries = skuEntriesOf(project);
+  const years = termYearsOf(project);
   if (!entries.length) return '—';
   return (
     <span className="sku-tags">
       {entries.map(({ sku, qty, price, discount }) => {
-        const subtotal = (Number(price) || 0) * qty;
+        const subtotal = skuSubtotalOf({ sku, qty, price }, years);
         const discounted = discount != null && discount < 100;
         return (
           <span
             className="plan-tag"
             key={sku}
-            title={`标准价 ${formatMoney(basePriceOf(sku) || 0)} · 实际单价 ${formatMoney(price)}${
+            title={`标准价 ${formatMoney(basePriceOf(sku) || 0)}${skuPriceUnit(sku)} · 实际单价 ${formatMoney(price)}${skuPriceUnit(sku)}${
               discounted ? ` · 折扣 ${discount}%` : ''
             }`}
           >
             {sku}
-            <i className="sku-qty-tag">×{qty}</i>
+            <i className="sku-qty-tag">
+              ×{qty} {skuQtyUnit(sku)}
+            </i>
             {subtotal > 0 ? <i className="sku-amount-tag">{formatMoney(subtotal)}</i> : null}
             {discounted ? <i className="sku-qty-tag">{discount}%</i> : null}
           </span>
@@ -121,6 +133,7 @@ export function ProjectDetail({
 }) {
   const serviceOnly = isServiceOnly(project);
   const openEnded = isOpenEnded(project);
+  const termYears = termYearsOf(project);
   const expiry = projectExpiryBadge(project);
   const actions = [
     { label: '编辑项目', icon: 'edit', onClick: onEdit },
@@ -190,6 +203,7 @@ export function ProjectDetail({
               {project.status === 'won' && !serviceOnly && (
                 <>
                   <Fact label="订阅开始" value={formatDate(project.startDate)} />
+                  {!openEnded && <Fact label="订阅年限" value={`${termYears} 年${termYears > 1 ? '（一次性订阅）' : ''}`} />}
                   <Fact label="订阅到期" value={openEnded ? '不设到期' : formatDate(project.expiryDate)} />
                 </>
               )}

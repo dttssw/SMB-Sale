@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { oneYearBefore, oneYearFrom, todayStr } from '../utils/date.js';
+import { termExpiry, termStart, termYearsBetween, todayStr } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
 import {
   basePriceOf,
@@ -7,6 +7,9 @@ import {
   entriesToPayload,
   priceFromDiscount,
   skuEntriesOf,
+  skuPriceUnit,
+  skuQtyUnit,
+  skuSubtotalOf,
   skuTotalOf,
   isOpenEnded,
 } from '../utils/sku.js';
@@ -52,10 +55,18 @@ function newSkuEntry(sku = '') {
   };
 }
 
-function SkuEditor({ value, onChange }) {
+const MAX_TERM_YEARS = 50;
+
+function normalizeYears(raw) {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_TERM_YEARS, n);
+}
+
+function SkuEditor({ value, onChange, years = 1 }) {
   const list = value && value.length ? value : [newSkuEntry()];
   const picked = list.filter((entry) => entry.sku);
-  const total = skuTotalOf(list);
+  const total = skuTotalOf(list, years);
   const update = (index, patch) => onChange(list.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
   const add = () => onChange([...list, newSkuEntry()]);
   const remove = (index) => onChange(list.filter((_, i) => i !== index));
@@ -118,7 +129,7 @@ function SkuEditor({ value, onChange }) {
                   onChange={(e) => update(index, { qty: e.target.value })}
                   aria-label={`SKU ${index + 1} 的数量`}
                 />
-                <span className="sku-qty-unit">{entry.sku === SERVICE_SKU ? '人天' : '份'}</span>
+                <span className="sku-qty-unit">{skuQtyUnit(entry.sku)}</span>
               </span>
               {list.length > 1 && (
                 <button type="button" className="btn btn-ghost btn-sm sku-remove" onClick={() => remove(index)}>
@@ -129,7 +140,10 @@ function SkuEditor({ value, onChange }) {
             <div className="sku-row-money">
               <span className="sku-mini">
                 <span className="sku-mini-label">标准价</span>
-                <span className="sku-base-price">{entry.base ? formatMoney(entry.base) : '手动填写'}</span>
+                <span className="sku-base-price">
+                  {entry.base ? formatMoney(entry.base) : '手动填写'}
+                  {entry.base && <span className="sku-unit">{skuPriceUnit(entry.sku)}</span>}
+                </span>
               </span>
               <label className="sku-mini">
                 <span className="sku-mini-label">折扣</span>
@@ -163,10 +177,11 @@ function SkuEditor({ value, onChange }) {
                     placeholder="0"
                     aria-label={`SKU ${index + 1} 的实际金额`}
                   />
+                  <span className="sku-unit">{skuPriceUnit(entry.sku)}</span>
                 </span>
               </label>
               <span className="sku-subtotal">
-                小计 <b>{formatMoney(skuTotalOf([entry]))}</b>
+                小计 <b>{formatMoney(skuSubtotalOf(entry, years))}</b>
               </span>
             </div>
           </div>
@@ -182,7 +197,9 @@ function SkuEditor({ value, onChange }) {
           <Icon name="plus" />
           添加 SKU
         </button>
-        <span className="field-hint">已选 {picked.length} 条，第一条为主 SKU；折扣与实际金额填一个即可</span>
+        <span className="field-hint">
+          已选 {picked.length} 条，第一条为主 SKU；订阅类小计 = 单价 × 人数 × 订阅年限（{normalizeYears(years)} 年）
+        </span>
         <span className="sku-total">
           合计 <b>{formatMoney(total)}</b>
         </span>
@@ -191,7 +208,8 @@ function SkuEditor({ value, onChange }) {
   );
 }
 
-const skuFieldHint = '标准价写死在系统里；填折扣自动算实际金额，填实际金额自动反算折扣，合计按各条小计汇总';
+const skuFieldHint =
+  '订阅类 SKU 单价单位为元/人/年，标准价写死在系统里；填折扣自动算实际单价，填实际单价自动反算折扣；小计 = 实际单价 × 人数 × 订阅年限（PS 人天服务按人天、Credits 按份，不乘年限）';
 
 export function ProjectForm({
   initial,
@@ -207,6 +225,9 @@ export function ProjectForm({
   const isSigned = initial?.status === 'won';
   // 新建项目默认带上第一条 SKU（专业版，标准价已预填）；编辑时按已有明细回填
   const initialSkus = initial ? skuEntriesOf(initial) : [];
+  const initialStart = initial?.startDate || todayStr();
+  const initialExpiry =
+    initial?.expiryDate && initial?.startDate ? initial.expiryDate : termExpiry(initialStart, 1);
   const [form, setForm] = useState({
     id: initial?.id || null,
     name: initial?.name || '',
@@ -218,8 +239,10 @@ export function ProjectForm({
     skus: initialSkus.length ? initialSkus : [newSkuEntry(SKUS[0])],
     lastFollowUp: initial?.lastFollowUp || todayStr(),
     contractAmount: initial?.contractAmount ?? initial?.expectedAmount ?? 0,
-    startDate: initial?.startDate || todayStr(),
-    expiryDate: initial?.expiryDate || oneYearFrom(todayStr()),
+    startDate: initialStart,
+    expiryDate: initialExpiry,
+    termYears:
+      initial?.startDate && initial?.expiryDate ? termYearsBetween(initial.startDate, initial.expiryDate) : 1,
   });
   const [newCustomer, setNewCustomer] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState('');
@@ -230,13 +253,32 @@ export function ProjectForm({
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
   const openEnded = isOpenEnded({ skus: pickedSkus });
-  // 金额不手填：按各条 SKU 的实际金额 × 数量自动汇总
-  const total = skuTotalOf(form.skus);
+  const years = normalizeYears(form.termYears);
+  // 金额不手填：按各条 SKU 的实际单价 × 数量 × 订阅年限自动汇总
+  const total = skuTotalOf(form.skus, years);
 
   const onStartDateChange = (value) =>
-    setForm((prev) => ({ ...prev, startDate: value, expiryDate: openEnded ? null : oneYearFrom(value) }));
+    setForm((prev) => ({
+      ...prev,
+      startDate: value,
+      expiryDate: openEnded ? null : termExpiry(value, normalizeYears(prev.termYears)),
+    }));
+  const onTermChange = (raw) => {
+    const nextYears = normalizeYears(raw);
+    setForm((prev) => ({
+      ...prev,
+      termYears: raw,
+      expiryDate: openEnded ? null : termExpiry(prev.startDate, nextYears),
+    }));
+  };
   const onExpiryDateChange = (value) =>
-    setForm((prev) => ({ ...prev, expiryDate: value, startDate: oneYearBefore(value) }));
+    setForm((prev) => ({
+      ...prev,
+      expiryDate: value,
+      // 手动改到期时间：以开始时间为准反推年限；没有开始时间时按当前年限反推开始时间
+      startDate: prev.startDate || termStart(value, normalizeYears(prev.termYears)),
+      termYears: prev.startDate ? termYearsBetween(prev.startDate, value) : prev.termYears,
+    }));
 
   const submit = async (e) => {
     e.preventDefault();
@@ -248,6 +290,10 @@ export function ProjectForm({
       if (!serviceOnly) {
         if (!form.startDate) return setError('请选择订阅开始时间');
         if (!openEnded) {
+          const term = Number(form.termYears);
+          if (!Number.isInteger(term) || term < 1 || term > MAX_TERM_YEARS) {
+            return setError(`订阅年限请填写 1-${MAX_TERM_YEARS} 的整数`);
+          }
           if (!form.expiryDate) return setError('请选择订阅到期时间');
           if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
         }
@@ -368,27 +414,31 @@ export function ProjectForm({
         <input value={form.contact} onChange={set('contact')} placeholder="如：李总" />
       </Field>
 
-      <Field label="SKU" required full hint={skuFieldHint}>
-        <SkuEditor value={form.skus} onChange={(skus) => setForm({ ...form, skus })} />
-      </Field>
-
-      <Field
-        label={isSigned ? '成交金额（元）' : '预计金额（元）'}
-        required
-        hint="按各条 SKU 的实际金额 × 数量自动汇总，不需要手填"
-      >
-        <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
-      </Field>
-
       {isSigned && !serviceOnly && (
         <>
           <Field label="订阅开始时间" required>
             <DatePicker value={form.startDate} onChange={onStartDateChange} clearable={false} />
           </Field>
           {!openEnded && (
-            <Field label="订阅到期时间" required>
-              <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
-            </Field>
+            <>
+              <Field label="订阅年限" required hint="默认 1 年；一次性订阅多年可直接改年限或到期时间">
+                <span className="term-input">
+                  <input
+                    type="number"
+                    min="1"
+                    max={MAX_TERM_YEARS}
+                    step="1"
+                    value={form.termYears}
+                    onChange={(e) => onTermChange(e.target.value)}
+                    aria-label="订阅年限"
+                  />
+                  <span className="sku-unit">年</span>
+                </span>
+              </Field>
+              <Field label="订阅到期时间" required hint={`按开始时间 + ${years} 年 − 1 天自动计算，也可手动改`}>
+                <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
+              </Field>
+            </>
           )}
         </>
       )}
@@ -403,6 +453,22 @@ export function ProjectForm({
         </div>
       )}
 
+      <Field label="SKU" required full hint={skuFieldHint}>
+        <SkuEditor value={form.skus} onChange={(skus) => setForm({ ...form, skus })} years={isSigned ? years : 1} />
+      </Field>
+
+      <Field
+        label={isSigned ? '成交金额（元）' : '预计金额（元）'}
+        required
+        hint={
+          isSigned && !serviceOnly && !openEnded
+            ? `按各条 SKU 的实际单价 × 数量 × 订阅年限（${years} 年）自动汇总，不需要手填`
+            : '按各条 SKU 的实际金额 × 数量自动汇总，不需要手填'
+        }
+      >
+        <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
+      </Field>
+
       {!isSigned && (
         <Field label="上次跟进日期">
           <DatePicker value={form.lastFollowUp} onChange={(v) => setForm((f) => ({ ...f, lastFollowUp: v }))} />
@@ -416,20 +482,43 @@ export function ProjectForm({
 }
 
 export function WinProjectForm({ project, onSave, onCancel }) {
+  const initialStart = project.startDate || todayStr();
+  const initialExpiry =
+    project.expiryDate && project.startDate ? project.expiryDate : termExpiry(initialStart, 1);
   const [form, setForm] = useState({
-    startDate: project.startDate || todayStr(),
-    expiryDate: project.expiryDate || oneYearFrom(todayStr()),
+    startDate: initialStart,
+    expiryDate: initialExpiry,
+    termYears:
+      project.startDate && project.expiryDate ? termYearsBetween(project.startDate, project.expiryDate) : 1,
     skus: skuEntriesOf(project),
   });
   const [error, setError] = useState('');
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
   const openEnded = isOpenEnded({ skus: pickedSkus });
-  const total = skuTotalOf(form.skus);
+  const years = normalizeYears(form.termYears);
+  const total = skuTotalOf(form.skus, years);
   const onStartDateChange = (value) =>
-    setForm((prev) => ({ ...prev, startDate: value, expiryDate: openEnded ? null : oneYearFrom(value) }));
+    setForm((prev) => ({
+      ...prev,
+      startDate: value,
+      expiryDate: openEnded ? null : termExpiry(value, normalizeYears(prev.termYears)),
+    }));
+  const onTermChange = (raw) => {
+    const nextYears = normalizeYears(raw);
+    setForm((prev) => ({
+      ...prev,
+      termYears: raw,
+      expiryDate: openEnded ? null : termExpiry(prev.startDate, nextYears),
+    }));
+  };
   const onExpiryDateChange = (value) =>
-    setForm((prev) => ({ ...prev, expiryDate: value, startDate: oneYearBefore(value) }));
+    setForm((prev) => ({
+      ...prev,
+      expiryDate: value,
+      startDate: prev.startDate || termStart(value, normalizeYears(prev.termYears)),
+      termYears: prev.startDate ? termYearsBetween(prev.startDate, value) : prev.termYears,
+    }));
 
   const submit = (e) => {
     e.preventDefault();
@@ -439,6 +528,10 @@ export function WinProjectForm({ project, onSave, onCancel }) {
     if (!serviceOnly) {
       if (!form.startDate) return setError('请选择订阅开始时间');
       if (!openEnded) {
+        const term = Number(form.termYears);
+        if (!Number.isInteger(term) || term < 1 || term > MAX_TERM_YEARS) {
+          return setError(`订阅年限请填写 1-${MAX_TERM_YEARS} 的整数`);
+        }
         if (!form.expiryDate) return setError('请选择订阅到期时间');
         if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
       }
@@ -460,33 +553,58 @@ export function WinProjectForm({ project, onSave, onCancel }) {
       <div className="form-note">
         项目赢单后会进入「已签项目」，同时生成一笔成交记录。原项目记录不会删除。
       </div>
-      <Field label="成交金额（元）" required full hint="按各条 SKU 的实际金额 × 数量自动汇总，不需要手填">
-        <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
-      </Field>
-      <Field label="SKU" required full hint={skuFieldHint}>
-        <SkuEditor value={form.skus} onChange={(skus) => setForm({ ...form, skus })} />
-      </Field>
-      {serviceOnly ? (
-        <div className="form-note">
-          PS 人天服务按人天一次性交付，没有订阅期限：赢单后只保存成交金额，不进入续约提醒。
-        </div>
-      ) : (
+      {!serviceOnly && (
         <>
           <Field label="订阅开始时间" required>
             <DatePicker value={form.startDate} onChange={onStartDateChange} clearable={false} />
           </Field>
           {!openEnded && (
-            <Field label="订阅到期时间" required>
-              <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
-            </Field>
+            <>
+              <Field label="订阅年限" required hint="默认 1 年；一次性订阅多年可直接改年限或到期时间">
+                <span className="term-input">
+                  <input
+                    type="number"
+                    min="1"
+                    max={MAX_TERM_YEARS}
+                    step="1"
+                    value={form.termYears}
+                    onChange={(e) => onTermChange(e.target.value)}
+                    aria-label="订阅年限"
+                  />
+                  <span className="sku-unit">年</span>
+                </span>
+              </Field>
+              <Field label="订阅到期时间" required hint={`按开始时间 + ${years} 年 − 1 天自动计算，也可手动改`}>
+                <DatePicker value={form.expiryDate} onChange={onExpiryDateChange} clearable={false} />
+              </Field>
+            </>
           )}
         </>
       )}
-      {openEnded && (
+      {serviceOnly ? (
+        <div className="form-note">
+          PS 人天服务按人天一次性交付，没有订阅期限：赢单后只保存成交金额，不进入续约提醒。
+        </div>
+      ) : openEnded ? (
         <div className="form-note">
           TokenLab Credits 只记录订阅开始时间，不限定订阅结束时间，也不会进入续约提醒。
         </div>
-      )}
+      ) : null}
+      <Field label="SKU" required full hint={skuFieldHint}>
+        <SkuEditor value={form.skus} onChange={(skus) => setForm({ ...form, skus })} years={serviceOnly ? 1 : years} />
+      </Field>
+      <Field
+        label="成交金额（元）"
+        required
+        full
+        hint={
+          serviceOnly || openEnded
+            ? '按各条 SKU 的实际金额 × 数量自动汇总，不需要手填'
+            : `按各条 SKU 的实际单价 × 数量 × 订阅年限（${years} 年）自动汇总，不需要手填`
+        }
+      >
+        <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
+      </Field>
       {error && <div className="form-error">{error}</div>}
       <Actions onCancel={onCancel} />
     </form>

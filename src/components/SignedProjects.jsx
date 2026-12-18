@@ -6,7 +6,7 @@ import useFitPaging from '../hooks/useFitPaging.js';
 import { useViewport } from '../hooks/useViewportFit.js';
 import { daysUntil, formatDate } from '../utils/date.js';
 import { formatMoney } from '../utils/format.js';
-import { skuEntriesOf, isServiceOnly, isOpenEnded } from '../utils/sku.js';
+import { skuEntriesOf, isServiceOnly, isOpenEnded, termYearsOf } from '../utils/sku.js';
 import { RENEW_WINDOW_DAYS } from '../data/constants.js';
 
 const FALLBACK_ROWS = 8;
@@ -105,6 +105,7 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
               const status = statusOf(project);
               const serviceOnly = isServiceOnly(project);
               const openEnded = isOpenEnded(project);
+              const termYears = termYearsOf(project);
               const entries = skuEntriesOf(project);
               return (
                 <tr key={project.id} className="row-clickable" onClick={(e) => handleRowClick(e, project)}>
@@ -144,7 +145,13 @@ export default function SignedProjects({ projects, onView, onCustomer, onRenew }
                   <td className="num strong">{formatMoney(project.contractAmount)}</td>
                   <td className="num">
                     {serviceOnly ? '—' : formatDate(project.startDate)}
-                    <div className="cell-sub">{serviceOnly ? '无订阅期限' : openEnded ? '不设到期' : `至 ${formatDate(project.expiryDate)}`}</div>
+                    <div className="cell-sub">
+                      {serviceOnly
+                        ? '无订阅期限'
+                        : openEnded
+                          ? '不设到期'
+                          : `至 ${formatDate(project.expiryDate)}${termYears > 1 ? ` · ${termYears} 年` : ''}`}
+                    </div>
                   </td>
                   <td>
                     <Badge tone={status.tone}>{status.label}</Badge>

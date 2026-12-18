@@ -1,7 +1,8 @@
 // SKU 多值工具
 // 数据库/接口里的 skus 可能是数组，也可能是 JSON 数组文本（如 '["Duo","PS人天服务"]'）；
 // 历史记录只有单个 plan 字段，这里统一回退成 [plan]，让表单与详情都能拿到完整列表。
-import { SERVICE_SKU, TOKENLAB_SKU, NO_EXPIRY_SKUS, SKU_PRICE } from '../data/constants.js';
+import { SERVICE_SKU, TOKENLAB_SKU, NO_EXPIRY_SKUS, NON_ANNUAL_SKUS, SKU_PRICE } from '../data/constants.js';
+import { termYearsBetween } from './date.js';
 
 export function parseSkus(value) {
   if (Array.isArray(value)) return value;
@@ -50,6 +51,33 @@ function parseMapField(raw) {
     }
   }
   return {};
+}
+
+// 订阅类 SKU 按「元 / 人 / 年」计价，总价随订阅年限放大；
+// PS 人天服务、TokenLab Credits、Duo Credit 是一次性计量，不乘年限。
+export function isAnnualSku(sku) {
+  return !!sku && !NON_ANNUAL_SKUS.has(sku);
+}
+
+// 数量单位：订阅类按「人」，PS 按「人天」，Credits 按「份」
+export function skuQtyUnit(sku) {
+  if (sku === SERVICE_SKU) return '人天';
+  if (sku === TOKENLAB_SKU || sku === 'Duo Credit') return '份';
+  return sku ? '人' : '份';
+}
+
+// 单价单位：订阅类 /人/年，PS /人天，Credits /份
+export function skuPriceUnit(sku) {
+  if (sku === SERVICE_SKU) return '/人天';
+  if (sku === TOKENLAB_SKU || sku === 'Duo Credit') return '/份';
+  return sku ? '/人/年' : '/份';
+}
+
+// 项目的订阅年限（整数年，默认 1）：由订阅起止日期反推，服务类 / 不设到期项目恒为 1
+export function termYearsOf(record) {
+  const skus = skusOf(record);
+  if (!skus.length || isServiceOnly(record) || isOpenEnded(record)) return 1;
+  return termYearsBetween(record?.startDate, record?.expiryDate);
 }
 
 // 标准单价：constants 里写死的基准价，没有基准价的 SKU（BE / PE）返回 null
@@ -107,19 +135,22 @@ export function priceFromDiscount(base, discount) {
 
 // 历史数据没有 skuPrice：把项目已有的总额按标准价占比分摊回每条 SKU，
 // 保证「打开旧项目 → 直接保存」不会把历史成交金额改掉。
-function allocateLegacyTotal(entries, total) {
+function allocateLegacyTotal(entries, total, years) {
   if (!(total > 0) || !entries.length) return entries;
-  const gross = entries.reduce((sum, entry) => sum + entry.price * entry.qty, 0);
+  const factorOf = (entry) => (isAnnualSku(entry.sku) ? years : 1);
+  const gross = entries.reduce((sum, entry) => sum + entry.price * entry.qty * factorOf(entry), 0);
   if (!(gross > 0) || Math.abs(gross - total) < 0.01) return entries;
   const ratio = total / gross;
   let allocated = 0;
   return entries.map((entry, index) => {
     const isLast = index === entries.length - 1;
+    const factor = factorOf(entry);
     const subtotal = isLast
       ? Math.round((total - allocated) * 100) / 100
-      : Math.round(entry.price * entry.qty * ratio * 100) / 100;
+      : Math.round(entry.price * entry.qty * factor * ratio * 100) / 100;
     allocated += subtotal;
-    const price = entry.qty > 0 ? Math.round((subtotal / entry.qty) * 100) / 100 : 0;
+    const divisor = entry.qty * factor;
+    const price = divisor > 0 ? Math.round((subtotal / divisor) * 100) / 100 : 0;
     return { ...entry, price, discount: discountFromPrice(price, entry.base) };
   });
 }
@@ -142,18 +173,23 @@ export function skuEntriesOf(record) {
 
   if (hasStoredPrice) return entries;
   const legacyTotal = Number(record?.contractAmount || record?.expectedAmount || 0);
-  return allocateLegacyTotal(entries, legacyTotal);
+  return allocateLegacyTotal(entries, legacyTotal, termYearsOf(record));
 }
 
-// 各条 SKU 的小计合计：Σ 实际单价 × 数量
-export function skuTotalOf(entries) {
-  const total = (entries || []).reduce((sum, entry) => {
-    const price = Number(entry?.price);
-    if (!Number.isFinite(price) || price < 0) return sum;
-    const qty = Number(entry?.qty);
-    const count = Number.isFinite(qty) && qty > 0 ? Math.max(1, Math.round(qty)) : 1;
-    return sum + price * count;
-  }, 0);
+// 单条 SKU 小计：
+// 订阅类 = 实际单价（元/人/年）× 人数 × 订阅年限；一次性 SKU = 实际单价 × 数量
+export function skuSubtotalOf(entry, years = 1) {
+  const price = Number(entry?.price);
+  if (!Number.isFinite(price) || price < 0) return 0;
+  const qty = Number(entry?.qty);
+  const count = Number.isFinite(qty) && qty > 0 ? Math.max(1, Math.round(qty)) : 1;
+  const term = isAnnualSku(entry?.sku) ? Math.max(1, Math.round(Number(years) || 1)) : 1;
+  return Math.round(price * count * term * 100) / 100;
+}
+
+// 各条 SKU 的小计合计
+export function skuTotalOf(entries, years = 1) {
+  const total = (entries || []).reduce((sum, entry) => sum + skuSubtotalOf(entry, years), 0);
   return Math.round(total * 100) / 100;
 }
 
