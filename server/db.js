@@ -73,6 +73,8 @@ db.exec(`
     nextFollowUp   TEXT,
     startDate      TEXT,
     expiryDate     TEXT,
+    paymentMethod  TEXT NOT NULL DEFAULT 'once',
+    paymentPlan    TEXT NOT NULL DEFAULT '{}',
     sourceProjectId TEXT REFERENCES projects(id) ON DELETE SET NULL,
     lostAt         TEXT,
     watchedAt      TEXT,
@@ -160,6 +162,9 @@ ensureColumn('projects', 'skuQty', "TEXT NOT NULL DEFAULT '{}'");
 // 每条 SKU 的实际单价与折扣（JSON，键为 SKU 名）；标准价写死在前端常量里，不落库
 ensureColumn('projects', 'skuPrice', "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn('projects', 'skuDiscount', "TEXT NOT NULL DEFAULT '{}'");
+// 付款方式：once 一次性付款 / installment 分批付款；批次明细存 JSON（mode: yearly|custom, count, amounts）
+ensureColumn('projects', 'paymentMethod', "TEXT NOT NULL DEFAULT 'once'");
+ensureColumn('projects', 'paymentPlan', "TEXT NOT NULL DEFAULT '{}'");
 // 历史字段清理：projects.quantity 已废弃（数量只存在 skuQty 里），老库启动时顺手删掉
 if (tableExists('projects') && columnsOf('projects').includes('quantity')) {
   try {

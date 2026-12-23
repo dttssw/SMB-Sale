@@ -14,6 +14,7 @@ import {
   termYearsOf,
 } from '../utils/sku.js';
 import { RENEW_WINDOW_DAYS } from '../data/constants.js';
+import { parsePaymentPlan } from '../utils/payment.js';
 
 function Fact({ label, value }) {
   return (
@@ -39,6 +40,35 @@ function projectExpiryBadge(project) {
   if (days === 0) return { label: '今日到期', tone: 'danger' };
   if (days <= RENEW_WINDOW_DAYS) return { label: `还剩 ${days} 天到期`, tone: 'warn' };
   return { label: '正常在约', tone: 'ok' };
+}
+
+function PaymentValue({ project }) {
+  const plan = parsePaymentPlan(project);
+  if (plan.method !== 'installment') return '一次性付款';
+  const yearly = plan.mode === 'yearly';
+  const items = plan.amounts.length
+    ? plan.amounts.map((amount, index) => ({
+        label: yearly ? `第 ${index + 1} 年` : `第 ${index + 1} 批`,
+        amount,
+      }))
+    : [];
+  return (
+    <span className="payment-detail">
+      <span>
+        分批付款 · {yearly ? `逐年付款（${plan.count} 年）` : `${plan.count} 批`}
+      </span>
+      {items.length > 0 && (
+        <span className="payment-detail-items">
+          {items.map((item) => (
+            <span className="payment-detail-item" key={item.label}>
+              <i>{item.label}</i>
+              <b>{formatMoney(item.amount)}</b>
+            </span>
+          ))}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function SkuValue({ project }) {
@@ -200,6 +230,7 @@ export function ProjectDetail({
                 label={project.status === 'won' ? '成交金额' : '预计金额'}
                 value={`${formatMoney(project.status === 'won' ? project.contractAmount : project.expectedAmount)} 元`}
               />
+              <Fact label="付款方式" value={<PaymentValue project={project} />} />
               {project.status === 'won' && !serviceOnly && (
                 <>
                   <Fact label="订阅开始" value={formatDate(project.startDate)} />
