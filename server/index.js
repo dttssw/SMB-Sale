@@ -241,14 +241,15 @@ function withPayment(row) {
 
 /**
  * 校验并归一付款方式与分批明细。
- * - 非已签项目 / 一次性付款：paymentPlan 清空为 {}；
- * - 一次性订阅多年的分批付款：默认逐年均分（未显式指定 custom 时由总额 + 年限自动计算）；
- * - 其他分批付款：手动填批次数与每批金额，各批合计需等于成交金额。
+ * - 一次性付款：paymentPlan 清空为 {}；
+ * - 一次性订阅多年的已签项目选分批付款：默认逐年均分（未显式指定 custom 时由总额 + 年限自动计算）；
+ * - 其他分批付款：手动填批次数与每批金额，各批合计需等于成交金额（未赢单时为预计金额）。
  */
 function resolvePayment({ method, plan, total, status, termYears, multiYear }) {
   const rawMethod = trim(method) || 'once';
   if (!PAYMENT_METHODS.includes(rawMethod)) throw httpError(400, '付款方式只能是一次性付款或分批付款');
-  if (status !== WON || rawMethod === 'once') return { paymentMethod: 'once', paymentPlan: {} };
+  if (rawMethod === 'once') return { paymentMethod: 'once', paymentPlan: {} };
+  const totalLabel = status === WON ? '成交金额' : '预计金额';
   const raw = parsePaymentPlanRaw(plan);
   const mode = multiYear && raw.mode !== 'custom' ? 'yearly' : 'custom';
   if (mode === 'yearly') {
@@ -270,7 +271,7 @@ function resolvePayment({ method, plan, total, status, termYears, multiYear }) {
   }
   const sum = roundMoney(amounts.reduce((acc, value) => acc + value, 0));
   if (Math.abs(sum - roundMoney(total)) > 0.005) {
-    throw httpError(400, '各批金额合计必须等于成交金额');
+    throw httpError(400, `各批金额合计必须等于${totalLabel}`);
   }
   return { paymentMethod: 'installment', paymentPlan: { mode: 'custom', count, amounts } };
 }
@@ -400,6 +401,14 @@ function validateProjectPayload(input, existing = null) {
     contractAmount = null;
     // 续约项目允许带原订阅到期日用于提醒；新签项目不保存合同周期。
     if (category !== 'renew') {
+      const activePayment = resolvePayment({
+        method: input.paymentMethod !== undefined ? input.paymentMethod : existing?.paymentMethod,
+        plan: input.paymentPlan !== undefined ? input.paymentPlan : existing?.paymentPlan,
+        total: expectedAmount,
+        status,
+        termYears,
+        multiYear,
+      });
       return {
         name,
         customerId,
@@ -415,24 +424,21 @@ function validateProjectPayload(input, existing = null) {
         skuQty,
         skuPrice,
         skuDiscount,
-        paymentMethod: 'once',
-        paymentPlan: {},
+        paymentMethod: activePayment.paymentMethod,
+        paymentPlan: activePayment.paymentPlan,
         lastFollowUp: trim(input.lastFollowUp ?? existing?.lastFollowUp) || null,
       };
     }
   }
 
-  const payment =
-    status === WON
-      ? resolvePayment({
-          method: input.paymentMethod !== undefined ? input.paymentMethod : existing?.paymentMethod,
-          plan: input.paymentPlan !== undefined ? input.paymentPlan : existing?.paymentPlan,
-          total: contractAmount,
-          status,
-          termYears,
-          multiYear,
-        })
-      : { paymentMethod: 'once', paymentPlan: {} };
+  const payment = resolvePayment({
+    method: input.paymentMethod !== undefined ? input.paymentMethod : existing?.paymentMethod,
+    plan: input.paymentPlan !== undefined ? input.paymentPlan : existing?.paymentPlan,
+    total: status === WON ? contractAmount : expectedAmount,
+    status,
+    termYears,
+    multiYear,
+  });
 
   return {
     name,

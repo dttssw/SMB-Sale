@@ -230,7 +230,7 @@ export function ProjectDetail({
                 label={project.status === 'won' ? '成交金额' : '预计金额'}
                 value={`${formatMoney(project.status === 'won' ? project.contractAmount : project.expectedAmount)} 元`}
               />
-              {project.status === 'won' && <Fact label="付款方式" value={<PaymentValue project={project} />} />}
+              <Fact label="付款方式" value={<PaymentValue project={project} />} />
               {project.status === 'won' && !serviceOnly && (
                 <>
                   <Fact label="订阅开始" value={formatDate(project.startDate)} />

@@ -221,9 +221,8 @@ function SkuEditor({ value, onChange, years = 1 }) {
 const skuFieldHint =
   '订阅类 SKU 单价单位为元/人/年，标准价写死在系统里；填折扣自动算实际单价，填实际单价自动反算折扣；小计 = 实际单价 × 人数 × 订阅年限（PS 人天服务按人天、Credits 按份，不乘年限）';
 
-function initialPaymentState(initial, isSigned) {
+function initialPaymentState(initial) {
   const plan = parsePaymentPlan(initial);
-  if (!isSigned) return { method: 'once', custom: false, count: 2, amounts: ['', ''] };
   return {
     method: plan.method,
     custom: plan.mode === 'custom',
@@ -238,7 +237,7 @@ function initialPaymentState(initial, isSigned) {
  * - 分批付款 + 一次性订阅多年：默认逐年付款，按总额均分（批次数 = 订阅年限），可手动改为自定义分批；
  * - 分批付款 + 其他项目：手动填写批次数与每批金额，各批合计需等于成交金额。
  */
-function PaymentEditor({ payment, onChange, total, years, multiYear }) {
+function PaymentEditor({ payment, onChange, total, years, multiYear, amountLabel = '成交金额' }) {
   const mode = effectivePaymentMode({ method: payment.method, custom: payment.custom, multiYear });
   const term = Math.max(1, Math.round(Number(years) || 1));
   const yearlyAmounts = splitEvenly(total, term);
@@ -344,7 +343,7 @@ function PaymentEditor({ payment, onChange, total, years, multiYear }) {
                 )}
                 <span className="payment-sum">
                   各批合计 <b>{formatMoney(customSum)}</b>
-                  <span className="sku-unit"> / 成交金额 {formatMoney(total)}</span>
+                  <span className="sku-unit"> / {amountLabel} {formatMoney(total)}</span>
                 </span>
               </div>
               <div className="payment-batches">
@@ -366,7 +365,7 @@ function PaymentEditor({ payment, onChange, total, years, multiYear }) {
                   </label>
                 ))}
               </div>
-              <p className="field-hint">各批金额合计需等于成交金额 {formatMoney(total)} 元；批次数可填 2-{MAX_INSTALLMENTS}</p>
+              <p className="field-hint">各批金额合计需等于{amountLabel} {formatMoney(total)} 元；批次数可填 2-{MAX_INSTALLMENTS}</p>
             </>
           )}
         </div>
@@ -412,7 +411,7 @@ export function ProjectForm({
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerContact, setNewCustomerContact] = useState('');
   const [error, setError] = useState('');
-  const [payment, setPayment] = useState(() => initialPaymentState(initial, isSigned));
+  const [payment, setPayment] = useState(() => initialPaymentState(initial));
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
   // 只选了 PS 人天服务 = 一次性交付的服务项目，不填订阅开始 / 到期
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
@@ -453,33 +452,28 @@ export function ProjectForm({
     if (!form.name.trim()) return setError('请填写项目名称');
     if (!skus.length) return setError('请选择 SKU');
     if (total <= 0) return setError('请填写每条 SKU 的实际金额');
-    if (isSigned) {
-      if (!serviceOnly) {
-        if (!form.startDate) return setError('请选择订阅开始时间');
-        if (!openEnded) {
-          const term = Number(form.termYears);
-          if (!Number.isInteger(term) || term < 1 || term > MAX_TERM_YEARS) {
-            return setError(`订阅年限请填写 1-${MAX_TERM_YEARS} 的整数`);
-          }
-          if (!form.expiryDate) return setError('请选择订阅到期时间');
-          if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
+    if (isSigned && !serviceOnly) {
+      if (!form.startDate) return setError('请选择订阅开始时间');
+      if (!openEnded) {
+        const term = Number(form.termYears);
+        if (!Number.isInteger(term) || term < 1 || term > MAX_TERM_YEARS) {
+          return setError(`订阅年限请填写 1-${MAX_TERM_YEARS} 的整数`);
         }
+        if (!form.expiryDate) return setError('请选择订阅到期时间');
+        if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
       }
-      const payErr = paymentError({ ...payment, multiYear, years, total });
-      if (payErr) return setError(payErr);
     }
-
-    const payPayload = isSigned
-      ? resolvePaymentPlan({
-          method: payment.method,
-          custom: payment.custom,
-          count: payment.count,
-          amounts: payment.amounts,
-          multiYear,
-          years,
-          total,
-        })
-      : { paymentMethod: 'once', paymentPlan: null };
+    const payErr = paymentError({ ...payment, multiYear, years, total });
+    if (payErr) return setError(payErr);
+    const payPayload = resolvePaymentPlan({
+      method: payment.method,
+      custom: payment.custom,
+      count: payment.count,
+      amounts: payment.amounts,
+      multiYear,
+      years,
+      total,
+    });
 
     let customerId = form.customerId;
     try {
@@ -652,15 +646,14 @@ export function ProjectForm({
         <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
       </Field>
 
-      {isSigned && (
-        <PaymentEditor
-          payment={payment}
-          onChange={setPayment}
-          total={total}
-          years={years}
-          multiYear={multiYear}
-        />
-      )}
+      <PaymentEditor
+        payment={payment}
+        onChange={setPayment}
+        total={total}
+        years={years}
+        multiYear={multiYear}
+        amountLabel={isSigned ? '成交金额' : '预计金额'}
+      />
 
       {!isSigned && (
         <Field label="上次跟进日期">
@@ -686,7 +679,7 @@ export function WinProjectForm({ project, onSave, onCancel }) {
     skus: skuEntriesOf(project),
   });
   const [error, setError] = useState('');
-  const [payment, setPayment] = useState({ method: 'once', custom: false, count: 2, amounts: ['', ''] });
+  const [payment, setPayment] = useState(() => initialPaymentState(project));
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
   const openEnded = isOpenEnded({ skus: pickedSkus });

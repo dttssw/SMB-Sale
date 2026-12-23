@@ -265,6 +265,36 @@ const singleMismatch = await put('/projects/proj-1', {
 });
 assert.equal(singleMismatch.status, 400);
 
+// 跟进中的项目也能选付款方式：分批金额按预计金额校验，赢单后保留
+const activePay = await post('/projects', {
+  id: 'proj-active-pay',
+  name: '跟进中分批付款项目',
+  customerId: 'cust-a',
+  category: 'new',
+  expectedAmount: 30000,
+  skus: ['专业版'],
+  paymentMethod: 'installment',
+  paymentPlan: { mode: 'custom', count: 2, amounts: [10000, 20000] },
+});
+assert.equal(activePay.status, 201, JSON.stringify(activePay.body));
+assert.equal(activePay.body.paymentMethod, 'installment');
+assert.deepEqual(activePay.body.paymentPlan, { mode: 'custom', count: 2, amounts: [10000, 20000] });
+const activeBadPlan = await put('/projects/proj-active-pay', {
+  paymentPlan: { mode: 'custom', count: 2, amounts: [10000, 10000] },
+});
+assert.equal(activeBadPlan.status, 400);
+const activePayWin = await post('/projects/proj-active-pay/win', {
+  startDate: '2027-01-01',
+  expiryDate: '2027-12-31',
+  skus: ['专业版'],
+  skuQty: { 专业版: 1 },
+  skuPrice: { 专业版: 30000 },
+  skuDiscount: { 专业版: 100 },
+});
+assert.equal(activePayWin.status, 200, JSON.stringify(activePayWin.body));
+assert.equal(activePayWin.body.project.paymentMethod, 'installment');
+assert.deepEqual(activePayWin.body.project.paymentPlan, { mode: 'custom', count: 2, amounts: [10000, 20000] });
+
 const renewal = await post('/projects/proj-1/renew', { name: '项目一续约', expectedAmount: 125000 });
 assert.equal(renewal.status, 201, JSON.stringify(renewal.body));
 assert.equal(renewal.body.category, 'renew');
@@ -306,7 +336,7 @@ assert.equal((await post('/projects/proj-2/restore')).body.status, 'active');
 const customerList = (await request('/customers')).body;
 const multi = customerList.find((row) => row.id === 'cust-a');
 assert.equal(multi.activeProjectCount, 2);
-assert.equal(multi.signedProjectCount, 4);
+assert.equal(multi.signedProjectCount, 5);
 
 assert.equal((await del('/partners/partner-a')).status, 200);
 assert.equal((await request('/projects/proj-2')).body.partnerId, null);
@@ -336,7 +366,7 @@ const child = spawnSync(
 );
 assert.equal(child.status, 0, child.stderr);
 const restart = JSON.parse(child.stdout.trim().split('\n').at(-1));
-assert.equal(restart.projects, 10);
+assert.equal(restart.projects, 11);
 assert.equal(restart.legacy, 0);
 assert.deepEqual(restart.token, { startDate: '2026-12-01', expiryDate: null });
 assert.ok(restart.tables.includes('legacy_contracts'));
