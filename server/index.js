@@ -18,6 +18,8 @@ const WON = 'won';
 const LOST = 'lost';
 const STATUSES = [ACTIVE, WATCHING, WON, LOST];
 const CATEGORY = ['new', 'renew'];
+const PAYMENT_METHODS = ['once', 'installment'];
+const MAX_INSTALLMENTS = 60;
 const SERVICE_SKU = 'PS人天服务';
 const TOKENLAB_SKU = 'TokenLab Credits';
 const NO_EXPIRY_SKUS = new Set([SERVICE_SKU, TOKENLAB_SKU]);
@@ -187,16 +189,102 @@ function skuAmountTotal(skus, skuQty, skuPrice, years = 1) {
   return Math.round(total * 100) / 100;
 }
 
+function roundMoney(value) {
+  return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+}
+
+// 把总额按批次数均分到分；除不尽的余数放最后一批，保证各批合计严格等于总额
+function splitEvenly(total, count) {
+  const n = Math.max(1, Math.round(Number(count) || 1));
+  const value = Math.max(0, roundMoney(total));
+  const base = Math.round((value / n) * 100) / 100;
+  const amounts = new Array(n).fill(base);
+  amounts[n - 1] = roundMoney(value - base * (n - 1));
+  return amounts;
+}
+
+function parsePaymentPlanRaw(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+// 输出给前端时把 paymentPlan 统一成对象；非分批付款一律归一成一次性付款
+function withPayment(row) {
+  if (!row) return row;
+  const raw = parsePaymentPlanRaw(row.paymentPlan);
+  const method = row.paymentMethod === 'installment' ? 'installment' : 'once';
+  if (method !== 'installment') {
+    return { ...row, paymentMethod: 'once', paymentPlan: { mode: null, count: 0, amounts: [] } };
+  }
+  const amounts = Array.isArray(raw.amounts)
+    ? raw.amounts.map((v) => roundMoney(v)).filter((v) => Number.isFinite(v) && v > 0)
+    : [];
+  const parsedCount = Number(raw.count);
+  return {
+    ...row,
+    paymentMethod: 'installment',
+    paymentPlan: {
+      mode: raw.mode === 'yearly' ? 'yearly' : 'custom',
+      count: Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : amounts.length,
+      amounts,
+    },
+  };
+}
+
+/**
+ * 校验并归一付款方式与分批明细。
+ * - 非已签项目 / 一次性付款：paymentPlan 清空为 {}；
+ * - 一次性订阅多年的分批付款：默认逐年均分（未显式指定 custom 时由总额 + 年限自动计算）；
+ * - 其他分批付款：手动填批次数与每批金额，各批合计需等于成交金额。
+ */
+function resolvePayment({ method, plan, total, status, termYears, multiYear }) {
+  const rawMethod = trim(method) || 'once';
+  if (!PAYMENT_METHODS.includes(rawMethod)) throw httpError(400, '付款方式只能是一次性付款或分批付款');
+  if (status !== WON || rawMethod === 'once') return { paymentMethod: 'once', paymentPlan: {} };
+  const raw = parsePaymentPlanRaw(plan);
+  const mode = multiYear && raw.mode !== 'custom' ? 'yearly' : 'custom';
+  if (mode === 'yearly') {
+    const count = Math.max(1, Math.round(Number(termYears) || 1));
+    return {
+      paymentMethod: 'installment',
+      paymentPlan: { mode: 'yearly', count, amounts: splitEvenly(total, count) },
+    };
+  }
+  const count = Number(raw.count);
+  if (!Number.isInteger(count) || count < 2 || count > MAX_INSTALLMENTS) {
+    throw httpError(400, `分批付款的批次数需为 2-${MAX_INSTALLMENTS} 的整数`);
+  }
+  const rawAmounts = Array.isArray(raw.amounts) ? raw.amounts : [];
+  if (rawAmounts.length !== count) throw httpError(400, '每批金额需与批次数一致');
+  const amounts = rawAmounts.map((value) => roundMoney(value));
+  if (amounts.some((value) => !Number.isFinite(value) || value <= 0)) {
+    throw httpError(400, '每一批的金额必须大于 0');
+  }
+  const sum = roundMoney(amounts.reduce((acc, value) => acc + value, 0));
+  if (Math.abs(sum - roundMoney(total)) > 0.005) {
+    throw httpError(400, '各批金额合计必须等于成交金额');
+  }
+  return { paymentMethod: 'installment', paymentPlan: { mode: 'custom', count, amounts } };
+}
+
 function withSkus(row) {
   if (!row) return row;
   const skus = parseSkus(row.skus);
-  return {
+  return withPayment({
     ...row,
     skus,
     skuQty: parseSkuQty(row.skuQty, skus),
     skuPrice: parseSkuPrice(row.skuPrice, skus),
     skuDiscount: parseSkuDiscount(row.skuDiscount, skus),
-  };
+  });
 }
 
 function dateKey(d) {
@@ -221,6 +309,7 @@ const PROJECT_SELECT = `
   SELECT
     p.id, p.name, p.customerId, p.partnerId, p.category, p.status, p.contact,
     p.expectedAmount, p.contractAmount, p.skus, p.skuQty, p.skuPrice, p.skuDiscount,
+    p.paymentMethod, p.paymentPlan,
     p.lastFollowUp, p.startDate, p.expiryDate,
     p.sourceProjectId, p.lostAt, p.watchedAt, p.createdAt, p.closedAt,
     c.name AS customerName,
@@ -286,6 +375,7 @@ function validateProjectPayload(input, existing = null) {
     status === WON && !serviceOnly && !openEnded
       ? termYearsFromDates(startDate, expiryDate)
       : 1;
+  const multiYear = status === WON && !serviceOnly && !openEnded && termYears > 1;
   // 金额以 SKU 明细为准（订阅类：实际单价 × 数量 × 订阅年限；一次性 SKU 不乘年限）；
   // 老项目没有明细金额时才回退到传入的总额
   const skuTotal = skuAmountTotal(skus, skuQty, skuPrice, termYears);
@@ -325,10 +415,24 @@ function validateProjectPayload(input, existing = null) {
         skuQty,
         skuPrice,
         skuDiscount,
+        paymentMethod: 'once',
+        paymentPlan: {},
         lastFollowUp: trim(input.lastFollowUp ?? existing?.lastFollowUp) || null,
       };
     }
   }
+
+  const payment =
+    status === WON
+      ? resolvePayment({
+          method: input.paymentMethod !== undefined ? input.paymentMethod : existing?.paymentMethod,
+          plan: input.paymentPlan !== undefined ? input.paymentPlan : existing?.paymentPlan,
+          total: contractAmount,
+          status,
+          termYears,
+          multiYear,
+        })
+      : { paymentMethod: 'once', paymentPlan: {} };
 
   return {
     name,
@@ -345,6 +449,8 @@ function validateProjectPayload(input, existing = null) {
     skuQty,
     skuPrice,
     skuDiscount,
+    paymentMethod: payment.paymentMethod,
+    paymentPlan: payment.paymentPlan,
     lastFollowUp: trim(input.lastFollowUp ?? existing?.lastFollowUp) || null,
   };
 }
@@ -357,11 +463,13 @@ function insertProject(input, forced = {}) {
     INSERT INTO projects (
       id, name, customerId, partnerId, category, status, contact,
       expectedAmount, contractAmount, skus, skuQty, skuPrice, skuDiscount,
+      paymentMethod, paymentPlan,
       lastFollowUp,
       startDate, expiryDate, sourceProjectId, lostAt, watchedAt, closedAt, createdAt
     ) VALUES (
       @id, @name, @customerId, @partnerId, @category, @status, @contact,
       @expectedAmount, @contractAmount, @skus, @skuQty, @skuPrice, @skuDiscount,
+      @paymentMethod, @paymentPlan,
       @lastFollowUp,
       @startDate, @expiryDate, @sourceProjectId, NULL, NULL, NULL, @createdAt
     )
@@ -372,6 +480,8 @@ function insertProject(input, forced = {}) {
     skuQty: JSON.stringify(row.skuQty || {}),
     skuPrice: JSON.stringify(row.skuPrice || {}),
     skuDiscount: JSON.stringify(row.skuDiscount || {}),
+    paymentMethod: row.paymentMethod || 'once',
+    paymentPlan: JSON.stringify(row.paymentPlan || {}),
     sourceProjectId: trim(forced.sourceProjectId) || null,
     createdAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
   });
@@ -798,6 +908,8 @@ app.put('/api/projects/:id', (req, res, next) => {
         skuQty = @skuQty,
         skuPrice = @skuPrice,
         skuDiscount = @skuDiscount,
+        paymentMethod = @paymentMethod,
+        paymentPlan = @paymentPlan,
         lastFollowUp = @lastFollowUp,
         startDate = @startDate,
         expiryDate = @expiryDate
@@ -809,6 +921,8 @@ app.put('/api/projects/:id', (req, res, next) => {
       skuQty: JSON.stringify(row.skuQty || {}),
       skuPrice: JSON.stringify(row.skuPrice || {}),
       skuDiscount: JSON.stringify(row.skuDiscount || {}),
+      paymentMethod: row.paymentMethod || 'once',
+      paymentPlan: JSON.stringify(row.paymentPlan || {}),
     });
     if (existing.status === WON) {
       db.prepare(`UPDATE deals SET amount = ? WHERE projectId = ?`).run(
@@ -870,6 +984,15 @@ app.post('/api/projects/:id/win', (req, res, next) => {
         if (startDate > expiryDate) throw httpError(400, '订阅开始时间不能晚于到期时间');
       }
     }
+    const multiYear = !serviceOnly && !openEnded && termYears > 1;
+    const payment = resolvePayment({
+      method: body.paymentMethod !== undefined ? body.paymentMethod : existing.paymentMethod,
+      plan: body.paymentPlan !== undefined ? body.paymentPlan : existing.paymentPlan,
+      total: amount,
+      status: WON,
+      termYears,
+      multiYear,
+    });
 
     const dealId = db.transaction(() => {
       db.prepare(`
@@ -882,6 +1005,8 @@ app.post('/api/projects/:id/win', (req, res, next) => {
           skuQty = ?,
           skuPrice = ?,
           skuDiscount = ?,
+          paymentMethod = ?,
+          paymentPlan = ?,
           lostAt = NULL,
           watchedAt = NULL,
           closedAt = NULL
@@ -894,6 +1019,8 @@ app.post('/api/projects/:id/win', (req, res, next) => {
         JSON.stringify(skuQty),
         JSON.stringify(skuPrice),
         JSON.stringify(skuDiscount),
+        payment.paymentMethod,
+        JSON.stringify(payment.paymentPlan),
         existing.id
       );
 

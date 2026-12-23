@@ -935,3 +935,48 @@ button, input, select, textarea { font-family: inherit; }
   background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm);
   font-size: var(--fs-xs); line-height: var(--lh-dense); color: var(--fg-muted);
 }
+
+/* 付款方式：分批付款的批次明细（逐年均分或手动分批） */
+.payment-editor {
+  grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--s2);
+  padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.payment-plan-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
+.payment-plan-note { font-size: var(--fs-xs); color: var(--fg-muted); line-height: var(--lh-dense); }
+.payment-count { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-xs); color: var(--fg-muted); }
+.payment-count input {
+  width: 64px; height: 28px; padding: 0 var(--s2);
+  color: var(--fg); background: var(--bg); text-align: right;
+  border: 1px solid var(--line); border-radius: var(--r-xs);
+  font-size: var(--fs-xs); font-variant-numeric: tabular-nums; outline: none;
+}
+.payment-count input:focus { border-color: var(--line-strong); box-shadow: 0 0 0 2px var(--focus-ring); }
+.payment-sum { margin-left: auto; font-size: var(--fs-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.payment-sum b { color: var(--fg); font-weight: 600; }
+.payment-batches { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.payment-batch {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  padding: var(--s1) var(--s2); border: 1px solid var(--line); border-radius: var(--r-xs);
+  background: var(--bg); font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+}
+.payment-batch-label { color: var(--fg-dim); white-space: nowrap; }
+.payment-batch b { color: var(--fg); font-weight: 600; }
+.payment-batch-input { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-xs); }
+.payment-batch-input input {
+  width: 104px; height: 28px; padding: 0 var(--s2);
+  color: var(--fg); background: var(--bg); text-align: right;
+  border: 1px solid var(--line); border-radius: var(--r-xs);
+  font-size: var(--fs-xs); font-variant-numeric: tabular-nums; outline: none;
+}
+.payment-batch-input input:focus { border-color: var(--line-strong); box-shadow: 0 0 0 2px var(--focus-ring); }
+.payment-batch-input input { appearance: textfield; -moz-appearance: textfield; }
+.payment-batch-input input::-webkit-outer-spin-button,
+.payment-batch-input input::-webkit-inner-spin-button,
+.payment-count input::-webkit-outer-spin-button,
+.payment-count input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.payment-detail { display: inline-flex; flex-direction: column; gap: var(--s1); align-items: flex-end; }
+.payment-detail-items { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.payment-detail-item { display: inline-flex; gap: var(--s2); }
+.payment-detail-item i { font-style: normal; color: var(--fg-dim); }
+.payment-detail-item b { font-weight: 500; color: var(--fg); }

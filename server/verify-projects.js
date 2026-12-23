@@ -137,6 +137,8 @@ const tokenWin = await post('/projects/proj-token/win', {
 assert.equal(tokenWin.status, 200, JSON.stringify(tokenWin.body));
 assert.equal(tokenWin.body.project.startDate, '2026-12-01');
 assert.equal(tokenWin.body.project.expiryDate, null);
+assert.equal(tokenWin.body.project.paymentMethod, 'once');
+assert.deepEqual(tokenWin.body.project.paymentPlan, { mode: null, count: 0, amounts: [] });
 assert.equal((await post('/projects/proj-token/renew', {})).status, 409);
 
 const mixedProject = await post('/projects', {
@@ -203,16 +205,65 @@ const multiWin = await post('/projects/proj-multi/win', {
   skuQty: { 专业版: 2, PS人天服务: 1 },
   skuPrice: { 专业版: 2399, PS人天服务: 12000 },
   skuDiscount: { 专业版: 100, PS人天服务: 100 },
+  paymentMethod: 'installment',
 });
 assert.equal(multiWin.status, 200, JSON.stringify(multiWin.body));
 assert.equal(multiWin.body.project.contractAmount, 2399 * 2 * 3 + 12000);
 assert.equal(db.prepare(`SELECT amount FROM deals WHERE projectId = 'proj-multi'`).get().amount, 2399 * 2 * 3 + 12000);
+assert.equal(db.prepare(`SELECT paymentMethod FROM projects WHERE id = 'proj-multi'`).get().paymentMethod, 'installment');
+// 一次性订阅多年 + 分批付款：默认逐年均分，3 年 3 批
+assert.deepEqual(multiWin.body.project.paymentPlan, {
+  mode: 'yearly',
+  count: 3,
+  amounts: [8798, 8798, 8798],
+});
 const multiEdit = await put('/projects/proj-multi', {
   startDate: '2026-01-01',
   expiryDate: '2027-12-31',
 });
 assert.equal(multiEdit.status, 200, JSON.stringify(multiEdit.body));
 assert.equal(multiEdit.body.contractAmount, 2399 * 2 * 2 + 12000);
+// 改成 2 年后年期变了，逐年均分自动重算为 2 批
+assert.deepEqual(multiEdit.body.paymentPlan, {
+  mode: 'yearly',
+  count: 2,
+  amounts: [10798, 10798],
+});
+// 手动分批：各批合计必须等于成交金额
+const badPlan = await put('/projects/proj-multi', {
+  paymentPlan: { mode: 'custom', count: 2, amounts: [1000, 1000] },
+});
+assert.equal(badPlan.status, 400);
+const badCount = await put('/projects/proj-multi', {
+  paymentPlan: { mode: 'custom', count: 3, amounts: [10000, 11596] },
+});
+assert.equal(badCount.status, 400);
+const customPlan = await put('/projects/proj-multi', {
+  paymentPlan: { mode: 'custom', count: 2, amounts: [10000, 11596] },
+});
+assert.equal(customPlan.status, 200, JSON.stringify(customPlan.body));
+assert.deepEqual(customPlan.body.paymentPlan, {
+  mode: 'custom',
+  count: 2,
+  amounts: [10000, 11596],
+});
+// 改回一次性付款：批次明细清空
+const oncePlan = await put('/projects/proj-multi', { paymentMethod: 'once' });
+assert.equal(oncePlan.status, 200, JSON.stringify(oncePlan.body));
+assert.equal(oncePlan.body.paymentMethod, 'once');
+assert.deepEqual(oncePlan.body.paymentPlan, { mode: null, count: 0, amounts: [] });
+
+// 非多年项目的手动分批（单年项目 2 批）
+const singleCustom = await put('/projects/proj-1', {
+  paymentMethod: 'installment',
+  paymentPlan: { mode: 'custom', count: 2, amounts: [62500, 62500] },
+});
+assert.equal(singleCustom.status, 200, JSON.stringify(singleCustom.body));
+assert.deepEqual(singleCustom.body.paymentPlan, { mode: 'custom', count: 2, amounts: [62500, 62500] });
+const singleMismatch = await put('/projects/proj-1', {
+  paymentPlan: { mode: 'custom', count: 2, amounts: [60000, 60000] },
+});
+assert.equal(singleMismatch.status, 400);
 
 const renewal = await post('/projects/proj-1/renew', { name: '项目一续约', expectedAmount: 125000 });
 assert.equal(renewal.status, 201, JSON.stringify(renewal.body));

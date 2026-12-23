@@ -14,6 +14,16 @@ import {
   isOpenEnded,
 } from '../utils/sku.js';
 import { SKUS, SERVICE_SKU } from '../data/constants.js';
+import {
+  MAX_INSTALLMENTS,
+  PAYMENT_METHOD_OPTIONS,
+  effectivePaymentMode,
+  parsePaymentPlan,
+  paymentError,
+  resolvePaymentPlan,
+  roundMoney,
+  splitEvenly,
+} from '../utils/payment.js';
 import DatePicker from './DatePicker.jsx';
 import Icon from './icons.jsx';
 
@@ -211,6 +221,160 @@ function SkuEditor({ value, onChange, years = 1 }) {
 const skuFieldHint =
   '订阅类 SKU 单价单位为元/人/年，标准价写死在系统里；填折扣自动算实际单价，填实际单价自动反算折扣；小计 = 实际单价 × 人数 × 订阅年限（PS 人天服务按人天、Credits 按份，不乘年限）';
 
+function initialPaymentState(initial, isSigned) {
+  const plan = parsePaymentPlan(initial);
+  if (!isSigned) return { method: 'once', custom: false, count: 2, amounts: ['', ''] };
+  return {
+    method: plan.method,
+    custom: plan.mode === 'custom',
+    count: plan.count >= 2 ? plan.count : 2,
+    amounts: plan.amounts.length ? plan.amounts.map(String) : ['', ''],
+  };
+}
+
+/**
+ * 付款方式编辑器：
+ * - 一次性付款：不保存批次明细；
+ * - 分批付款 + 一次性订阅多年：默认逐年付款，按总额均分（批次数 = 订阅年限），可手动改为自定义分批；
+ * - 分批付款 + 其他项目：手动填写批次数与每批金额，各批合计需等于成交金额。
+ */
+function PaymentEditor({ payment, onChange, total, years, multiYear }) {
+  const mode = effectivePaymentMode({ method: payment.method, custom: payment.custom, multiYear });
+  const term = Math.max(1, Math.round(Number(years) || 1));
+  const yearlyAmounts = splitEvenly(total, term);
+  const customAmounts = payment.amounts || [];
+  const customSum = roundMoney(customAmounts.reduce((sum, raw) => sum + (Number(raw) || 0), 0));
+
+  const selectMethod = (method) => {
+    if (method === 'once') return onChange({ ...payment, method: 'once' });
+    onChange({ ...payment, method: 'installment', custom: false, count: 2, amounts: ['', ''] });
+  };
+  const setCount = (raw) => {
+    if (raw === '') return onChange({ ...payment, count: raw });
+    const n = Math.round(Number(raw));
+    const valid = Number.isInteger(n) && n >= 2 && n <= MAX_INSTALLMENTS;
+    const amounts = valid
+      ? Array.from({ length: n }, (_, index) => payment.amounts[index] ?? '')
+      : payment.amounts;
+    onChange({ ...payment, count: raw, amounts });
+  };
+  const setAmount = (index, raw) =>
+    onChange({ ...payment, amounts: payment.amounts.map((value, i) => (i === index ? raw : value)) });
+  const fillEvenly = () => {
+    const n = Math.max(2, Math.min(MAX_INSTALLMENTS, Math.round(Number(payment.count) || 2)));
+    onChange({ ...payment, count: n, amounts: splitEvenly(total, n).map(String) });
+  };
+  const switchToCustom = () =>
+    onChange({
+      ...payment,
+      custom: true,
+      count: Math.min(MAX_INSTALLMENTS, Math.max(2, term)),
+      amounts: splitEvenly(total, term).map(String),
+    });
+
+  return (
+    <>
+      <Field
+        label="付款方式"
+        required
+        full
+        hint="一次性付款或分批付款；一次性订阅多年的项目选择分批付款时，默认按年自动均分"
+      >
+        <select value={payment.method} onChange={(e) => selectMethod(e.target.value)} aria-label="付款方式">
+          {PAYMENT_METHOD_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      {payment.method === 'installment' && (
+        <div className="payment-editor">
+          {mode === 'yearly' ? (
+            <>
+              <div className="payment-plan-head">
+                <span className="payment-plan-note">
+                  检测到一次性订阅 {term} 年，已按逐年付款自动均分（每年 {formatMoney(yearlyAmounts[0])}
+                  {yearlyAmounts[0] !== yearlyAmounts[yearlyAmounts.length - 1]
+                    ? '，末批补齐分差'
+                    : ''}
+                  ）
+                </span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={switchToCustom}>
+                  改为手动分批
+                </button>
+              </div>
+              <div className="payment-batches">
+                {yearlyAmounts.map((amount, index) => (
+                  <span className="payment-batch" key={index}>
+                    <span className="payment-batch-label">第 {index + 1} 年</span>
+                    <b>{formatMoney(amount)}</b>
+                  </span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="payment-plan-head">
+                <label className="payment-count">
+                  <span>分几批</span>
+                  <input
+                    type="number"
+                    min="2"
+                    max={MAX_INSTALLMENTS}
+                    step="1"
+                    value={payment.count}
+                    onChange={(e) => setCount(e.target.value)}
+                    aria-label="分批次数"
+                  />
+                  <span className="sku-unit">批</span>
+                </label>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={fillEvenly}>
+                  按总额均分
+                </button>
+                {multiYear && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => onChange({ ...payment, custom: false })}
+                  >
+                    恢复逐年均分
+                  </button>
+                )}
+                <span className="payment-sum">
+                  各批合计 <b>{formatMoney(customSum)}</b>
+                  <span className="sku-unit"> / 成交金额 {formatMoney(total)}</span>
+                </span>
+              </div>
+              <div className="payment-batches">
+                {customAmounts.map((raw, index) => (
+                  <label className="payment-batch-input" key={index}>
+                    <span className="payment-batch-label">第 {index + 1} 批</span>
+                    <span className="sku-input-wrap">
+                      <span className="sku-unit">¥</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={raw}
+                        onChange={(e) => setAmount(index, e.target.value)}
+                        placeholder="0"
+                        aria-label={`第 ${index + 1} 批金额`}
+                      />
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <p className="field-hint">各批金额合计需等于成交金额 {formatMoney(total)} 元；批次数可填 2-{MAX_INSTALLMENTS}</p>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function ProjectForm({
   initial,
   customers,
@@ -248,6 +412,7 @@ export function ProjectForm({
   const [newCustomerName, setNewCustomerName] = useState('');
   const [newCustomerContact, setNewCustomerContact] = useState('');
   const [error, setError] = useState('');
+  const [payment, setPayment] = useState(() => initialPaymentState(initial, isSigned));
   const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
   // 只选了 PS 人天服务 = 一次性交付的服务项目，不填订阅开始 / 到期
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
@@ -256,6 +421,8 @@ export function ProjectForm({
   const years = normalizeYears(form.termYears);
   // 金额不手填：按各条 SKU 的实际单价 × 数量 × 订阅年限自动汇总
   const total = skuTotalOf(form.skus, years);
+  // 一次性订阅多年：分批付款默认逐年均分
+  const multiYear = isSigned && !serviceOnly && !openEnded && years > 1;
 
   const onStartDateChange = (value) =>
     setForm((prev) => ({
@@ -298,7 +465,21 @@ export function ProjectForm({
           if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
         }
       }
+      const payErr = paymentError({ ...payment, multiYear, years, total });
+      if (payErr) return setError(payErr);
     }
+
+    const payPayload = isSigned
+      ? resolvePaymentPlan({
+          method: payment.method,
+          custom: payment.custom,
+          count: payment.count,
+          amounts: payment.amounts,
+          multiYear,
+          years,
+          total,
+        })
+      : { paymentMethod: 'once', paymentPlan: null };
 
     let customerId = form.customerId;
     try {
@@ -325,6 +506,8 @@ export function ProjectForm({
         startDate: isSigned && !serviceOnly ? form.startDate : null,
         expiryDate: isSigned ? ((serviceOnly || openEnded) ? null : form.expiryDate) : form.expiryDate || null,
         category: isSigned ? form.category || null : form.category,
+        paymentMethod: payPayload.paymentMethod,
+        paymentPlan: payPayload.paymentPlan,
       });
     } catch (err) {
       setError(err.message);
@@ -469,6 +652,16 @@ export function ProjectForm({
         <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
       </Field>
 
+      {isSigned && (
+        <PaymentEditor
+          payment={payment}
+          onChange={setPayment}
+          total={total}
+          years={years}
+          multiYear={multiYear}
+        />
+      )}
+
       {!isSigned && (
         <Field label="上次跟进日期">
           <DatePicker value={form.lastFollowUp} onChange={(v) => setForm((f) => ({ ...f, lastFollowUp: v }))} />
@@ -493,11 +686,13 @@ export function WinProjectForm({ project, onSave, onCancel }) {
     skus: skuEntriesOf(project),
   });
   const [error, setError] = useState('');
+  const [payment, setPayment] = useState({ method: 'once', custom: false, count: 2, amounts: ['', ''] });
   const pickedSkus = form.skus.map((entry) => entry.sku).filter(Boolean);
   const serviceOnly = pickedSkus.length > 0 && pickedSkus.every((sku) => sku === SERVICE_SKU);
   const openEnded = isOpenEnded({ skus: pickedSkus });
   const years = normalizeYears(form.termYears);
   const total = skuTotalOf(form.skus, years);
+  const multiYear = !serviceOnly && !openEnded && years > 1;
   const onStartDateChange = (value) =>
     setForm((prev) => ({
       ...prev,
@@ -536,6 +731,17 @@ export function WinProjectForm({ project, onSave, onCancel }) {
         if (form.startDate > form.expiryDate) return setError('订阅开始时间不能晚于到期时间');
       }
     }
+    const payErr = paymentError({ ...payment, multiYear, years, total });
+    if (payErr) return setError(payErr);
+    const payPayload = resolvePaymentPlan({
+      method: payment.method,
+      custom: payment.custom,
+      count: payment.count,
+      amounts: payment.amounts,
+      multiYear,
+      years,
+      total,
+    });
     onSave({
       contractAmount: total,
       expectedAmount: total,
@@ -545,6 +751,8 @@ export function WinProjectForm({ project, onSave, onCancel }) {
       skuQty,
       skuPrice,
       skuDiscount,
+      paymentMethod: payPayload.paymentMethod,
+      paymentPlan: payPayload.paymentPlan,
     });
   };
 
@@ -605,6 +813,13 @@ export function WinProjectForm({ project, onSave, onCancel }) {
       >
         <input className="amount-readonly" value={formatMoney(total)} readOnly tabIndex={-1} />
       </Field>
+      <PaymentEditor
+        payment={payment}
+        onChange={setPayment}
+        total={total}
+        years={years}
+        multiYear={multiYear}
+      />
       {error && <div className="form-error">{error}</div>}
       <Actions onCancel={onCancel} />
     </form>
