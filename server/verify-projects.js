@@ -265,6 +265,70 @@ const singleMismatch = await put('/projects/proj-1', {
 });
 assert.equal(singleMismatch.status, 400);
 
+// ---- 回款进度 ----
+const now = new Date();
+const p2 = (n) => String(n).padStart(2, '0');
+const todayStr = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+const afterYearsMinusDay = (dateStr, years) => {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const t = new Date(y + years, m - 1, d - 1);
+  return `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())}`;
+};
+
+let receivableRows = (await request('/receivables')).body;
+const proj1Rows = receivableRows.filter((r) => r.projectId === 'proj-1');
+assert.equal(proj1Rows.length, 2);
+assert.deepEqual(proj1Rows.map((r) => r.batchLabel), ['第 1 批', '第 2 批']);
+assert.ok(proj1Rows.every((r) => r.amount === 62500 && r.invoiced === false));
+const tokenRow = receivableRows.find((r) => r.projectId === 'proj-token');
+assert.ok(tokenRow);
+assert.equal(tokenRow.batchLabel, '一次性付款');
+assert.equal(tokenRow.amount, 100);
+// 是否开票：未开票 -> 已开票，记录开票日期
+const markInvoiced = await put(`/receivables/${proj1Rows[0].id}`, { invoiced: true });
+assert.equal(markInvoiced.status, 200, JSON.stringify(markInvoiced.body));
+assert.equal(markInvoiced.body.invoiced, true);
+assert.equal(markInvoiced.body.invoicedAt, todayStr);
+// 已回款：删除记录，不再出现在列表；之后编辑项目也不会重建已回款批次
+assert.equal((await del(`/receivables/${proj1Rows[0].id}`)).status, 200);
+receivableRows = (await request('/receivables')).body;
+assert.equal(receivableRows.filter((r) => r.projectId === 'proj-1').length, 1);
+await put('/projects/proj-1', { contact: '李总' });
+receivableRows = (await request('/receivables')).body;
+assert.equal(receivableRows.filter((r) => r.projectId === 'proj-1').length, 1);
+
+// 一次性订阅多年 + 逐年付款：按年拆 3 批，只展示已到应开票日的年份
+const yearlyProject = await post('/projects', {
+  id: 'proj-yearly',
+  name: '多年逐年付款项目',
+  customerId: 'cust-a',
+  category: 'new',
+  expectedAmount: 7197,
+  skus: ['专业版'],
+  skuQty: { 专业版: 1 },
+  skuPrice: { 专业版: 2399 },
+  skuDiscount: { 专业版: 100 },
+});
+assert.equal(yearlyProject.status, 201, JSON.stringify(yearlyProject.body));
+const yearlyWin = await post('/projects/proj-yearly/win', {
+  startDate: todayStr,
+  expiryDate: afterYearsMinusDay(todayStr, 3),
+  skus: ['专业版'],
+  skuQty: { 专业版: 1 },
+  skuPrice: { 专业版: 2399 },
+  skuDiscount: { 专业版: 100 },
+  paymentMethod: 'installment',
+});
+assert.equal(yearlyWin.status, 200, JSON.stringify(yearlyWin.body));
+assert.equal(yearlyWin.body.project.contractAmount, 7197);
+assert.deepEqual(yearlyWin.body.project.paymentPlan, { mode: 'yearly', count: 3, amounts: [2399, 2399, 2399] });
+assert.equal(db.prepare(`SELECT COUNT(*) AS c FROM receivables WHERE projectId = 'proj-yearly'`).get().c, 3);
+const yearlyRows = (await request('/receivables')).body.filter((r) => r.projectId === 'proj-yearly');
+assert.equal(yearlyRows.length, 1);
+assert.equal(yearlyRows[0].batchLabel, '第 1 年');
+assert.equal(yearlyRows[0].amount, 2399);
+assert.equal(yearlyRows[0].dueDate, todayStr);
+
 // 跟进中的项目也能选付款方式：分批金额按预计金额校验，赢单后保留
 const activePay = await post('/projects', {
   id: 'proj-active-pay',
@@ -336,7 +400,7 @@ assert.equal((await post('/projects/proj-2/restore')).body.status, 'active');
 const customerList = (await request('/customers')).body;
 const multi = customerList.find((row) => row.id === 'cust-a');
 assert.equal(multi.activeProjectCount, 2);
-assert.equal(multi.signedProjectCount, 5);
+assert.equal(multi.signedProjectCount, 6);
 
 assert.equal((await del('/partners/partner-a')).status, 200);
 assert.equal((await request('/projects/proj-2')).body.partnerId, null);
@@ -366,7 +430,7 @@ const child = spawnSync(
 );
 assert.equal(child.status, 0, child.stderr);
 const restart = JSON.parse(child.stdout.trim().split('\n').at(-1));
-assert.equal(restart.projects, 11);
+assert.equal(restart.projects, 12);
 assert.equal(restart.legacy, 0);
 assert.deepEqual(restart.token, { startDate: '2026-12-01', expiryDate: null });
 assert.ok(restart.tables.includes('legacy_contracts'));

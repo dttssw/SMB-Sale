@@ -45,6 +45,10 @@ export const api = {
 
   syncRenewals: () => request('/sync/renewals', { method: 'POST' }),
 
+  setReceivableInvoiced: (id, invoiced) =>
+    request(`/receivables/${id}`, { method: 'PUT', body: JSON.stringify({ invoiced }) }),
+  removeReceivable: (id) => request(`/receivables/${id}`, { method: 'DELETE' }),
+
   listMaterials: () => request('/materials'),
   uploadMaterial: async (file, note = '') => {
     const form = new FormData();

@@ -84,6 +84,19 @@ db.exec(`
     CHECK (status IN ('active', 'watching', 'won', 'lost'))
   );
 
+  CREATE TABLE IF NOT EXISTS receivables (
+    id         TEXT PRIMARY KEY,
+    projectId  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    customerId TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    batchNo    INTEGER NOT NULL DEFAULT 1,
+    batchLabel TEXT NOT NULL DEFAULT '',
+    amount     REAL NOT NULL DEFAULT 0,
+    dueDate    TEXT NOT NULL,
+    invoiced   INTEGER NOT NULL DEFAULT 0,
+    invoicedAt TEXT,
+    createdAt  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS deals (
     id         TEXT PRIMARY KEY,
     customer   TEXT NOT NULL,
@@ -139,6 +152,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_projects_category ON projects(category);
   CREATE INDEX IF NOT EXISTS idx_projects_expiry ON projects(expiryDate);
   CREATE INDEX IF NOT EXISTS idx_projects_source ON projects(sourceProjectId);
+  CREATE INDEX IF NOT EXISTS idx_receivables_project ON receivables(projectId);
+  CREATE INDEX IF NOT EXISTS idx_receivables_due ON receivables(dueDate);
 `);
 
 function columnsOf(table) {
@@ -165,6 +180,10 @@ ensureColumn('projects', 'skuDiscount', "TEXT NOT NULL DEFAULT '{}'");
 // 付款方式：once 一次性付款 / installment 分批付款；批次明细存 JSON（mode: yearly|custom, count, amounts）
 ensureColumn('projects', 'paymentMethod', "TEXT NOT NULL DEFAULT 'once'");
 ensureColumn('projects', 'paymentPlan', "TEXT NOT NULL DEFAULT '{}'");
+// 回款进度：receivableKey 记录当前回款批次签名（变了才重建 receivables），
+// receivableSettled 记录已点「已回款」的批次 key，避免编辑已签项目时把已回款的批次又建回来
+ensureColumn('projects', 'receivableKey', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('projects', 'receivableSettled', "TEXT NOT NULL DEFAULT '[]'");
 // 历史字段清理：projects.quantity 已废弃（数量只存在 skuQty 里），老库启动时顺手删掉
 if (tableExists('projects') && columnsOf('projects').includes('quantity')) {
   try {

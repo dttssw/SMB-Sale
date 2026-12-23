@@ -11,6 +11,7 @@ import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Home from './components/Home.jsx';
 import SignedProjects from './components/SignedProjects.jsx';
+import Receivables from './components/Receivables.jsx';
 import ProjectList from './components/ProjectList.jsx';
 import { WatchList, LostProjects } from './components/ProjectStatusList.jsx';
 import CustomerList from './components/CustomerList.jsx';
@@ -31,6 +32,7 @@ const SECTIONS = [
   { key: 'journal', label: '今日工作', icon: 'journal', desc: '每天做了什么，按天归档' },
   { key: 'projects', label: '项目跟进', icon: 'target', desc: '按项目推进新签与续约，同客户可以并行多个项目' },
   { key: 'customers', label: '客户名单', icon: 'users', desc: '只维护客户主档，查看该客户的全部项目与备注' },
+  { key: 'receivables', label: '回款进度', icon: 'receipt', desc: '签约项目按回款批次跟进开票与回款，确认回款后移出' },
   { key: 'signed', label: '已签项目', icon: 'clipboard', desc: '已赢单项目的成交与订阅信息，临期时可创建续约' },
   { key: 'watch', label: '长期观察', icon: 'eye', desc: '暂时不需要定时跟进、但需要长期留意的项目' },
   { key: 'lost', label: 'Lost 项目', icon: 'alert', desc: '未赢单项目归档，客户与其他项目不受影响' },
@@ -71,6 +73,7 @@ const AUTO_SPLIT_MIN_WIDTH = 1280;
 
 export default function App() {
   const projectsDb = useDbData('projects');
+  const receivablesDb = useDbData('receivables');
   const customersDb = useDbData('customers');
   const partnersDb = useDbData('partners');
   const dealsDb = useDbData('deals');
@@ -115,6 +118,7 @@ export default function App() {
 
   const loading =
     projectsDb.loading ||
+    receivablesDb.loading ||
     customersDb.loading ||
     partnersDb.loading ||
     dealsDb.loading ||
@@ -122,6 +126,7 @@ export default function App() {
     worklogsDb.loading;
   const dbError =
     projectsDb.error ||
+    receivablesDb.error ||
     customersDb.error ||
     partnersDb.error ||
     dealsDb.error ||
@@ -129,6 +134,7 @@ export default function App() {
     worklogsDb.error;
 
   const projects = projectsDb.data;
+  const receivables = receivablesDb.data;
   const customers = customersDb.data;
   const partners = partnersDb.data;
   const deals = dealsDb.data;
@@ -165,10 +171,10 @@ export default function App() {
     };
   }, [signedProjects, deals, worklogs]);
 
-  const navBadges = { projects: 0, signed: stats.expiring };
+  const navBadges = { projects: 0, receivables: receivables.length, signed: stats.expiring };
 
   const reloadCore = async () => {
-    await Promise.all([projectsDb.reload(), customersDb.reload()]);
+    await Promise.all([projectsDb.reload(), receivablesDb.reload(), customersDb.reload()]);
   };
 
   useEffect(() => {
@@ -243,7 +249,26 @@ export default function App() {
     await api.winProject(project.id, data);
     await Promise.all([reloadCore(), dealsDb.reload()]);
     setModal(null);
-    setActionNotice(`项目「${project.name}」已赢单并进入已签项目`);
+    setActionNotice(`项目「${project.name}」已赢单，已进入已签项目与回款进度`);
+  };
+
+  const changeReceivableInvoiced = async (item, invoiced) => {
+    try {
+      await api.setReceivableInvoiced(item.id, invoiced);
+      await receivablesDb.reload();
+    } catch (err) {
+      setActionError(err.message);
+    }
+  };
+
+  const markReceivablePaid = async (item) => {
+    try {
+      await api.removeReceivable(item.id);
+      await receivablesDb.reload();
+      setActionNotice(`「${item.projectName}」${item.batchLabel} 已标记回款完成`);
+    } catch (err) {
+      setActionError(err.message);
+    }
   };
 
   const createRenewal = async (source, data) => {
@@ -335,6 +360,7 @@ export default function App() {
   const retry = () => {
     setActionError('');
     projectsDb.reload();
+    receivablesDb.reload();
     customersDb.reload();
     partnersDb.reload();
     dealsDb.reload();
@@ -463,6 +489,17 @@ export default function App() {
             />
           </div>
         </section>
+      );
+      break;
+    case 'receivables':
+      content = (
+        <Receivables
+          items={receivables}
+          onView={openProject}
+          onCustomer={openCustomer}
+          onInvoiceChange={changeReceivableInvoiced}
+          onMarkPaid={markReceivablePaid}
+        />
       );
       break;
     case 'signed':

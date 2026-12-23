@@ -585,6 +585,138 @@ function isWithinRenewWindow(expiryDate) {
   return days != null && days <= RENEW_WINDOW_DAYS;
 }
 
+// ---- 回款进度 ----
+// 签约时按付款方式拆出待回款批次：
+// - 一次性付款：1 个批次，应开票日 = 订阅开始时间；
+// - 一次性订阅多年 + 逐年付款：按年拆成 N 个批次，应开票日 = 开始时间 + (N-1) 年（每年签约周年日才进入待办）；
+// - 其他分批付款（custom）：批次与金额直接读项目详情里的 paymentPlan，签约后即全部进入待办。
+function addYearsDate(dateStr, years) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || '');
+  if (!m) return localToday();
+  const year = Number(m[1]) + years;
+  const month = Number(m[2]);
+  const lastDay = new Date(year, month, 0).getDate();
+  const day = Math.min(Number(m[3]), lastDay);
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+function batchKey(batch) {
+  return `${batch.batchNo}|${batch.batchLabel}|${batch.dueDate}|${roundMoney(batch.amount)}`;
+}
+
+function buildReceivableBatches(project) {
+  const total = roundMoney(Number(project.contractAmount) || 0);
+  if (total <= 0) return [];
+  const start = project.startDate || localToday();
+  const method = project.paymentMethod === 'installment' ? 'installment' : 'once';
+  if (method === 'once') {
+    return [{ batchNo: 1, batchLabel: '一次性付款', amount: total, dueDate: start }];
+  }
+  const plan = parsePaymentPlanRaw(project.paymentPlan);
+  const rawAmounts = Array.isArray(plan.amounts)
+    ? plan.amounts.map(roundMoney).filter((value) => Number.isFinite(value) && value > 0)
+    : [];
+  const rawCount = Number(plan.count);
+  const count = Number.isInteger(rawCount) && rawCount > 0 ? rawCount : rawAmounts.length;
+  if (plan.mode === 'yearly') {
+    const n = Math.max(1, count);
+    const amounts = rawAmounts.length === n ? rawAmounts : splitEvenly(total, n);
+    return amounts.map((amount, index) => ({
+      batchNo: index + 1,
+      batchLabel: `第 ${index + 1} 年`,
+      amount: roundMoney(amount),
+      dueDate: addYearsDate(start, index),
+    }));
+  }
+  const amounts = rawAmounts.length ? rawAmounts : [total];
+  return amounts.map((amount, index) => ({
+    batchNo: index + 1,
+    batchLabel: `第 ${index + 1} 批`,
+    amount: roundMoney(amount),
+    dueDate: start,
+  }));
+}
+
+/**
+ * 把已签项目同步到 receivables 表。
+ * - 未赢单项目：清掉它的回款记录；
+ * - 已签项目：按当前付款方式算批次签名，签名没变就不动（已点回款的批次保持删除）；
+ *   签名变了（改了金额 / 订阅期限 / 付款方式）才重建，已回款的批次按 receivableSettled 跳过，
+ *   已开票状态按批次号保留。
+ */
+function syncReceivables(projectId) {
+  const project = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId);
+  if (!project) return 0;
+  if (project.status !== WON) {
+    db.transaction(() => {
+      db.prepare(`DELETE FROM receivables WHERE projectId = ?`).run(project.id);
+      db.prepare(`UPDATE projects SET receivableKey = '', receivableSettled = '[]' WHERE id = ?`).run(project.id);
+    })();
+    return 0;
+  }
+  const batches = buildReceivableBatches(project);
+  const signature = JSON.stringify(batches);
+  if (project.receivableKey === signature) return 0;
+  let settled = [];
+  try {
+    const parsed = JSON.parse(project.receivableSettled || '[]');
+    if (Array.isArray(parsed)) settled = parsed;
+  } catch {
+    settled = [];
+  }
+  const settledSet = new Set(settled);
+  const existing = db.prepare(`SELECT batchNo, invoiced, invoicedAt FROM receivables WHERE projectId = ?`).all(project.id);
+  const existingByNo = new Map(existing.map((row) => [row.batchNo, row]));
+  const keep = batches.filter((batch) => !settledSet.has(batchKey(batch)));
+  db.transaction(() => {
+    db.prepare(`DELETE FROM receivables WHERE projectId = ?`).run(project.id);
+    const insert = db.prepare(`
+      INSERT INTO receivables (id, projectId, customerId, batchNo, batchLabel, amount, dueDate, invoiced, invoicedAt, createdAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `);
+    for (const batch of keep) {
+      const prev = existingByNo.get(batch.batchNo);
+      const invoiced = prev && prev.invoiced ? 1 : 0;
+      insert.run(
+        uid(),
+        project.id,
+        project.customerId,
+        batch.batchNo,
+        batch.batchLabel,
+        batch.amount,
+        batch.dueDate,
+        invoiced,
+        invoiced ? prev.invoicedAt : null
+      );
+    }
+    db.prepare(`UPDATE projects SET receivableKey = ? WHERE id = ?`).run(signature, project.id);
+  })();
+  return keep.length;
+}
+
+function syncAllReceivables() {
+  const rows = db.prepare(`SELECT id FROM projects WHERE status = 'won'`).all();
+  let changed = 0;
+  for (const row of rows) changed += syncReceivables(row.id);
+  return { changed };
+}
+
+const RECEIVABLE_SELECT = `
+  SELECT
+    r.id, r.projectId, r.customerId, r.batchNo, r.batchLabel, r.amount, r.dueDate,
+    r.invoiced, r.invoicedAt,
+    p.name AS projectName, p.category, p.paymentMethod, p.startDate, p.expiryDate, p.contractAmount,
+    c.name AS customerName
+  FROM receivables r
+  JOIN projects p ON p.id = r.projectId
+  JOIN customers c ON c.id = r.customerId
+`;
+
+function withReceivable(row) {
+  if (!row) return row;
+  return { ...row, invoiced: !!row.invoiced };
+}
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
@@ -935,6 +1067,7 @@ app.put('/api/projects/:id', (req, res, next) => {
         Number(row.contractAmount) || 0,
         existing.id
       );
+      syncReceivables(existing.id);
     }
     res.json(withSkus(projectById(existing.id)));
   } catch (err) {
@@ -950,6 +1083,7 @@ app.delete('/api/projects/:id', (req, res, next) => {
     if (deals > 0) throw httpError(409, '该项目已有成交记录，不能删除');
     db.transaction(() => {
       db.prepare(`DELETE FROM notes WHERE projectId = ?`).run(existing.id);
+      db.prepare(`DELETE FROM receivables WHERE projectId = ?`).run(existing.id);
       db.prepare(`UPDATE projects SET sourceProjectId = NULL WHERE sourceProjectId = ?`).run(existing.id);
       db.prepare(`DELETE FROM projects WHERE id = ?`).run(existing.id);
     })();
@@ -1047,6 +1181,7 @@ app.post('/api/projects/:id/win', (req, res, next) => {
       );
       return id;
     })();
+    syncReceivables(existing.id);
     res.json({ project: withSkus(projectById(existing.id)), dealId, dealCreated: !!dealId });
   } catch (err) {
     next(err);
@@ -1160,6 +1295,72 @@ app.post('/api/sync/renewals', (req, res, next) => {
 });
 
 // ---- 成交 ----
+// ---- 回款进度 ----
+app.get('/api/receivables', (req, res, next) => {
+  try {
+    const rows = db
+      .prepare(`${RECEIVABLE_SELECT} WHERE r.dueDate <= ? ORDER BY r.dueDate ASC, r.batchNo ASC`)
+      .all(localToday());
+    res.json(rows.map(withReceivable));
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/receivables/:id', (req, res, next) => {
+  try {
+    const existing = db.prepare(`SELECT * FROM receivables WHERE id = ?`).get(req.params.id);
+    if (!existing) throw httpError(404, '回款记录不存在');
+    const body = req.body || {};
+    if (body.invoiced === undefined) throw httpError(400, '缺少是否开票');
+    const invoiced = body.invoiced === true || body.invoiced === 1 || body.invoiced === '1';
+    const invoicedAt = invoiced ? (existing.invoiced ? existing.invoicedAt : localToday()) : null;
+    db.prepare(`UPDATE receivables SET invoiced = ?, invoicedAt = ? WHERE id = ?`).run(
+      invoiced ? 1 : 0,
+      invoicedAt,
+      existing.id
+    );
+    res.json(withReceivable(db.prepare(`${RECEIVABLE_SELECT} WHERE r.id = ?`).get(existing.id)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 点「已回款」：删除这条回款记录，并把批次 key 记到项目的 receivableSettled 里，后续编辑项目不会重建
+app.delete('/api/receivables/:id', (req, res, next) => {
+  try {
+    const existing = db.prepare(`SELECT * FROM receivables WHERE id = ?`).get(req.params.id);
+    if (!existing) throw httpError(404, '回款记录不存在');
+    const project = db.prepare(`SELECT receivableSettled FROM projects WHERE id = ?`).get(existing.projectId);
+    let settled = [];
+    try {
+      const parsed = JSON.parse(project?.receivableSettled || '[]');
+      if (Array.isArray(parsed)) settled = parsed;
+    } catch {
+      settled = [];
+    }
+    const key = batchKey({
+      batchNo: existing.batchNo,
+      batchLabel: existing.batchLabel,
+      dueDate: existing.dueDate,
+      amount: roundMoney(existing.amount),
+    });
+    if (!settled.includes(key)) settled.push(key);
+    db.transaction(() => {
+      db.prepare(`DELETE FROM receivables WHERE id = ?`).run(existing.id);
+      if (project) {
+        db.prepare(`UPDATE projects SET receivableSettled = ? WHERE id = ?`).run(
+          JSON.stringify(settled),
+          existing.projectId
+        );
+      }
+    })();
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const DEAL_SELECT = `
   SELECT d.*, p.name AS projectName, c.name AS customerName
   FROM deals d
@@ -1356,6 +1557,14 @@ export function startServer(port = PORT) {
   } catch (err) {
     console.error('续约项目同步失败：', err.message);
   }
+  try {
+    const receivableSummary = syncAllReceivables();
+    if (receivableSummary.changed) {
+      console.log(`✅ 已同步 ${receivableSummary.changed} 条回款待办`);
+    }
+  } catch (err) {
+    console.error('回款待办同步失败：', err.message);
+  }
   return app.listen(port, () => {
     console.log(`✅ SMB 销售工作台 API 已启动：http://localhost:${port}`);
     console.log(`   数据库文件：${process.env.SMB_DB_FILE || path.join(__dirname, 'data', 'smb.db')}`);
@@ -1365,4 +1574,4 @@ export function startServer(port = PORT) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) startServer();
 
-export { app, syncRenewals, updateFollowUpsForProject };
+export { app, syncRenewals, syncReceivables, syncAllReceivables, updateFollowUpsForProject };

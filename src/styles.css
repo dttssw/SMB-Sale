@@ -571,6 +571,17 @@ button, input, select, textarea { font-family: inherit; }
 .list-tools { display: inline-flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
 .list-pagesize { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-xs); color: var(--fg-muted); white-space: nowrap; }
 .list-pagesize select { width: auto; height: 28px; padding: 0 var(--s1); font-size: var(--fs-xs); }
+/* 回款进度：表格里的是否开票下拉 */
+.invoice-select {
+  height: 28px; padding: 0 var(--s2); font-size: var(--fs-xs);
+  color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  cursor: pointer; outline: none;
+  transition: border-color var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+.invoice-select:focus { border-color: var(--line-strong); box-shadow: 0 0 0 2px var(--focus-ring); }
+.invoice-select.is-invoiced { color: var(--ok); border-color: rgba(63, 185, 127, .45); }
+.invoice-wait { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
 .list-pagesize-auto { font-size: var(--fs-2xs); color: var(--fg-muted); white-space: nowrap; }
 .seg-toggle, .work-view-toggle, .note-view-toggle {
   display: inline-flex; align-items: center; gap: var(--s1); padding: var(--s1);

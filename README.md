@@ -10,6 +10,7 @@
 | `partners` | 合作伙伴主档（渠道商 / 代理商），只有名称，联系人写在备注里 | `id` `name` |
 | `projects` | **唯一的业务推进表**，新签 / 续约、跟进 / 观察 / 已签 / 流失都在这里 | `customerId`（必填）`partnerId`（可选）`category` `status` `skus` `expectedAmount` `contractAmount` `startDate` `expiryDate` `paymentMethod` `paymentPlan` `sourceProjectId` |
 | `notes` | 备注时间线，客户级（`projectId` 为空）与项目级（`projectId` 有值）两层 | `customerType` `customerId` `projectId` `content` |
+| `receivables` | 回款进度待办，签约时按付款批次生成，点「已回款」后删除 | `projectId` `customerId` `batchNo` `batchLabel` `amount` `dueDate` `invoiced` `invoicedAt` |
 | `deals` | 成交记录，一个已签项目最多一条 | `projectId`（唯一）`customerId` `amount` `date` `type` |
 | `worklogs` | 每日工作记录 | `content` `date` |
 | `materials` | 材料库元数据（文件在 `server/uploads/`） | `storedName` `mime` `size` |
@@ -19,6 +20,7 @@
 - `sourceProjectId`：续约项目指回被续约的原已签项目，用于串联历史。
 - `paymentMethod`：付款方式，`once`（一次性付款）/ `installment`（分批付款），在项目跟进 / 编辑项目 / 赢单时都能选。
 - `paymentPlan`：分批付款明细（JSON）：`{ mode, count, amounts[] }`。`mode='yearly'` 表示一次性订阅多年时默认的逐年付款（批次数 = 订阅年限，按总额均分、余数补到最后一批，改订阅年限自动重算）；`mode='custom'` 表示手动分批（批次数 2-60，每批金额可填，各批合计必须等于成交金额）。
+- `receivableKey` / `receivableSettled`：回款待办同步用。`receivableKey` 记录当前回款批次签名，签名不变就不重建 `receivables`；`receivableSettled` 记录已点「已回款」的批次 key，后续编辑已签项目不会把已回款的批次再建回来。
 - 外键：`projects.customerId` 为 `ON DELETE RESTRICT`（有项目的客户不能删，接口返回 409）；`projects.partnerId` 为 `ON DELETE SET NULL`（删合作伙伴只解绑，不动项目）。
 - 旧库首次启动自动迁移：`contracts` → `won` 项目（旧 lost 合同转为 `lost` 的 `renew` 项目）、`prospects` → `active` / `watching` / `lost` 项目并回填 `sourceProjectId`，旧表重命名为 `legacy_contracts` / `legacy_prospects` 留档，`schema_meta.projects_migrated_v1` 保证只跑一次。
 
@@ -27,13 +29,14 @@
 1. **总览** — 临期已签、今日记录、成交概览等关键数字，配临期提醒（只统计已签项目）。
 2. **今日工作** — 按天分组（今天 / 昨天 / 具体日期）形成时间线，默认只展示本周，可切「全部」；支持快速「记一笔」、显示当天条数、逐条删除。
 3. **项目跟进** — 主入口。分 **New（新签）/ Renew（续约）** 两个视图，按上次跟进时间排序（最久的排最前），只记录上次跟进是什么时候，不设任何定期跟进提醒；同一客户可以同时有多条在跟进项目。
-4. **已签项目** — 赢单项目清单，展示成交金额、付款方式、订阅起止、SKU；普通订阅项目在 `RENEW_WINDOW_DAYS`（默认 60 天）内临期或已逾期的置顶提醒，可一键「创建续约」。PS 人天服务不设订阅期限，TokenLab Credits 只记开始时间、不设到期时间，都不进入续约提醒。跟进中、赢单与编辑已签项目时都可选择一次性付款或分批付款：一次性订阅多年的已签项目选分批付款默认逐年均分，其他情况手动填批次数与每批金额（跟进中按预计金额校验，已签按成交金额校验）。
-5. **客户名单** — 只维护客户主档：联系人、进行中项目数、已签项目数；点开客户能看到它的全部项目（含已签 / Lost）与客户级备注汇总。
-6. **长期观察** — 暂时不跟进但要留意的项目，随时可恢复回项目跟进。
-7. **Lost 项目** — 未赢单项目归档，按流失时间倒序。lost 只影响这一个项目，同客户的其他项目完全不受影响，可随时恢复。
-8. **合作伙伴** — 渠道商 / 代理商主档，只保留名称（多个联系人写进备注时间线），列表带「关联项目」列可看它参与的项目。
-9. **成交金额** — 左侧本月 / 累计 / 平均单笔概览，右侧最近成交（项目 / 最终客户），与 `deals` 对齐。
-10. **材料库** — 上传产品方案、报价单、合同模板等，支持批量上传、在线预览、下载、删除。
+4. **客户名单** — 只维护客户主档：联系人、进行中项目数、已签项目数；点开客户能看到它的全部项目（含已签 / Lost）与客户级备注汇总。
+5. **回款进度** — 签约后按付款方式自动拆出待回款批次，以待办列表展示项目、期次、应开票日、待回款金额、是否开票、距开票时长；未开票且超过 30 天标红重点提醒；点最右侧「已回款」后该笔记录删除、不再出现。一次性付款 = 1 批；一次性订阅多年 + 逐年付款 = 按年拆 N 批，应开票日为签约周年日，到日子才出现在列表；其他分批付款 = 按项目详情里的批次金额拆开，签约后即全部进入待办。项目编辑导致金额 / 订阅期限 / 付款方式变化时自动重建未回款批次，已开票状态按批次保留。
+6. **已签项目** — 赢单项目清单，展示成交金额、付款方式、订阅起止、SKU；普通订阅项目在 `RENEW_WINDOW_DAYS`（默认 60 天）内临期或已逾期的置顶提醒，可一键「创建续约」。PS 人天服务不设订阅期限，TokenLab Credits 只记开始时间、不设到期时间，都不进入续约提醒。跟进中、赢单与编辑已签项目时都可选择一次性付款或分批付款：一次性订阅多年的已签项目选分批付款默认逐年均分，其他情况手动填批次数与每批金额（跟进中按预计金额校验，已签按成交金额校验）。
+7. **长期观察** — 暂时不跟进但要留意的项目，随时可恢复回项目跟进。
+8. **Lost 项目** — 未赢单项目归档，按流失时间倒序。lost 只影响这一个项目，同客户的其他项目完全不受影响，可随时恢复。
+9. **合作伙伴** — 渠道商 / 代理商主档，只保留名称（多个联系人写进备注时间线），列表带「关联项目」列可看它参与的项目。
+10. **成交金额** — 左侧本月 / 累计 / 平均单笔概览，右侧最近成交（项目 / 最终客户），与 `deals` 对齐。
+11. **材料库** — 上传产品方案、报价单、合同模板等，支持批量上传、在线预览、下载、删除。
 
 ## 状态流转
 
@@ -96,7 +99,7 @@ node server/verify-projects.js
 - **多 SKU 与报价**：每个项目默认 1 条 SKU，可继续添加（至少保留一条，第一条为主 SKU），完整列表存 `skus`（JSON 数组文本），选项见 `src/data/constants.js` 的 `SKUS`。每条 SKU 单独存数量 `skuQty`、实际金额 `skuPrice`、折扣 `skuDiscount`（都是「键为 SKU 名」的 JSON 对象）。
 - **标准价与折扣联动**：标准价写死在 `src/data/constants.js` 的 `SKU_PRICE`（专业版 / SaaS专业版 2399、旗舰版 / SaaS旗舰版 9988、Duo 2399、Duo Credit 1、TokenLab Credits 1、PS 人天服务 12000；BE / PE 没有标准价，必须手动填实际金额）。订阅类 SKU 的单价单位是「元 / 人 / 年」，数量按「人」计；PS 人天服务按「人天」、TokenLab Credits / Duo Credit 按「份」一次性计量，不乘年限。表单里填折扣按标准价算实际单价，填实际单价反算折扣；项目金额 = Σ 小计，订阅类小计 = 实际单价 × 人数 × 订阅年限，一次性 SKU 小计 = 实际单价 × 数量；前端只读展示、后端从起止日期反推年限并按同一公式重算，避免两边对不上。老项目没有 `skuPrice` 时，前端按标准价占比把历史总额分摊回各条 SKU，打开后直接保存不会改掉历史金额。
 - **订阅周期联动**：订阅默认 1 年，但不是固定只能 1 年——已签表单有「订阅年限」字段（1–50 的整数），存在一次性订阅多年的情况。选开始时间或改年限自动算到期时间（开始 + N 年 − 1 天），手动改到期时间则以开始时间为准反推年限；日期选择器支持直接下拉选年 / 月，改年月自动收敛非法日期（1月31日 → 2月变月末）。纯 TokenLab Credits（可混 PS 人天服务）只要求订阅开始时间，到期时间保存为 `NULL`；混入普通订阅 SKU 时仍要求完整起止时间。
-- **列表密度与每页条数**：项目跟进 / 已签项目 / 长期观察 / Lost / 客户名单 / 合作伙伴共用同一套工具栏，默认「舒适」密度，每页默认「自动」（按窗口高度铺满一屏，选择器旁显示「自适应 N 条」），也可手选 8 / 15 / 全部。
+- **列表密度与每页条数**：项目跟进 / 回款进度 / 已签项目 / 长期观察 / Lost / 客户名单 / 合作伙伴共用同一套工具栏，默认「舒适」密度，每页默认「自动」（按窗口高度铺满一屏，选择器旁显示「自适应 N 条」），也可手选 8 / 15 / 全部。
 - **备注归档**：`notes` 只保留最近 1 个月，更早的追加到 `server/data/archive/notes-archive.jsonl`（JSONL，含原字段 + `archivedAt`），**先确认落盘再从主表删除**。导出用 `npm run notes:export`：
   - `npm run notes:export -- --customer=<customerId>` 该客户的全部备注（含各项目）
   - `npm run notes:export -- --project=<projectId>` 只导某个项目
@@ -137,6 +140,14 @@ node server/verify-projects.js
 | POST | `/api/deals` | 新增成交（必须选一个 `won` 项目，同一项目只允许一条，重复返回 409） |
 | PUT / DELETE | `/api/deals/:id` | 修改 / 删除成交 |
 
+### 回款进度
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/receivables` | 待回款列表，只返回 `dueDate <= 今天` 的批次（带 `projectName` / `customerName` / `category` / `batchLabel` / `amount` / `dueDate` / `invoiced` / `invoicedAt`） |
+| PUT | `/api/receivables/:id` | 更新是否开票（`{ invoiced: true/false }`，开票时写 `invoicedAt`） |
+| DELETE | `/api/receivables/:id` | 标记已回款：删除该笔记录，并把批次 key 写入项目的 `receivableSettled` |
+
 ### 备注 / 工作记录 / 材料
 
 | 方法 | 路径 | 说明 |
@@ -158,7 +169,7 @@ node server/verify-projects.js
 
 ```
 ├── server/
-│   ├── index.js             # Express API（项目 / 客户 / 合作伙伴 / 成交 / 备注 / 工作记录 / 材料）
+│   ├── index.js             # Express API（项目 / 客户 / 合作伙伴 / 成交 / 回款进度 / 备注 / 工作记录 / 材料）
 │   ├── db.js                # 建表 + 旧数据迁移（projects_migrated_v1）+ 重复客户合并
 │   ├── export-notes.js      # 备注导出（现存 + 归档按 id 去重，支持按客户 / 项目 / 日期过滤）
 │   ├── verify-projects.js   # 迁移与接口验收脚本（自建临时库，SMB_DB_FILE 隔离）
@@ -173,6 +184,7 @@ node server/verify-projects.js
     │   ├── Home.jsx            # 总览
     │   ├── WorkJournal.jsx     # 今日工作（分天时间线）
     │   ├── ProjectList.jsx     # 项目跟进（New / Renew 双视图）
+    │   ├── Receivables.jsx     # 回款进度（开票 / 已回款待办）
     │   ├── SignedProjects.jsx  # 已签项目（含续约入口）
     │   ├── ProjectStatusList.jsx # 长期观察 / Lost 项目
     │   ├── CustomerList.jsx    # 客户名单
